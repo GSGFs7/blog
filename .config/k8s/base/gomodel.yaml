@@ -1,0 +1,114 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blog-gomodel-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+data:
+  config.yaml: |
+    offline: true
+    models:
+      configured_provider_models_mode: allowlist
+      unqualified_model_ids_at_models_endpoint: true
+    providers:
+      llamacpp:
+        type: llamacpp
+        base_url: http://blog-llama-cpp:8080/v1
+        models:
+          - id: embeddinggemma-300m
+            metadata:
+              modes: [embedding]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blog-gomodel
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: blog-gomodel
+  template:
+    metadata:
+      labels:
+        app: blog-gomodel
+    spec:
+      containers:
+        - name: gomodel
+          image: docker.io/enterpilot/gomodel:0.2.7
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: GOMODEL_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: blog-secrets
+                  key: REMOTE_EMBEDDING_API_KEY
+            - name: ADMIN_ENDPOINTS_ENABLED
+              value: "false"
+            - name: ADMIN_UI_ENABLED
+              value: "false"
+            - name: ENABLE_PASSTHROUGH_ROUTES
+              value: "false"
+            - name: REALTIME_ENABLED
+              value: "false"
+            - name: MCP_ENABLED
+              value: "false"
+            - name: LOGGING_ENABLED
+              value: "false"
+            - name: USAGE_ENABLED
+              value: "false"
+            - name: BUDGETS_ENABLED
+              value: "false"
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /app/config/config.yaml
+              subPath: config.yaml
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: blog-gomodel-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: blog-gomodel
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  selector:
+    app: blog-gomodel
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Keep the previous endpoint available while application pods roll over to GoModel.
+apiVersion: v1
+kind: Service
+metadata:
+  name: blog-litellm
+spec:
+  selector:
+    app: blog-gomodel
+  ports:
+    - port: 4000
+      targetPort: http

@@ -32,15 +32,9 @@ if [ "$DEPLOY_ENV" = "prod" ]; then
     source "$OVERLAY_ENV"
     set +a
 
-    missing_keys=()
-    for key in DOMAIN; do
-        if [ ! -v "$key" ] || [ -z "${!key}" ]; then
-            missing_keys+=("$key")
-        fi
-    done
-    if [ "${#missing_keys[@]}" -gt 0 ]; then
+    if [ -z "${DOMAIN:-}" ]; then
         echo "Error: missing production template variables:" >&2
-        printf '  %s\n' "${missing_keys[@]}" >&2
+        echo "  DOMAIN" >&2
         exit 1
     fi
 fi
@@ -74,7 +68,7 @@ if [ "$DEPLOY_ENV" = "dev" ]; then
         deployment/blog-django \
         deployment/blog-celery-worker \
         deployment/blog-celery-beat \
-        deployment/blog-litellm \
+        deployment/blog-gomodel \
         deployment/blog-llama-cpp \
         --namespace=blog
 fi

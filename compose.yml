@@ -198,18 +198,27 @@ services:
       - blog-network
     restart: always
 
-  blog-litellm:
+  blog-gomodel:
     profiles: ["ai"]
-    image: docker.litellm.ai/berriai/litellm:v1.105.1
-    container_name: blog-litellm
+    image: docker.io/enterpilot/gomodel:0.2.7
+    container_name: blog-gomodel
     environment:
-      LITELLM_MASTER_KEY: ${REMOTE_EMBEDDING_API_KEY:-sk-1234}
-      LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY: "true"
-    volumes:
-      - ./.config/litellm/config.yaml:/app/config.yaml:ro
-    command: ["--config", "/app/config.yaml", "--port", "4000", "--debug"]
+      GOMODEL_MASTER_KEY: ${REMOTE_EMBEDDING_API_KEY:-sk-1234}
+      GOMODEL_OFFLINE: "true"
+      CONFIGURED_PROVIDER_MODELS_MODE: allowlist
+      UNQUALIFIED_MODEL_IDS_AT_MODELS_ENDPOINT: "true"
+      LLAMACPP_BASE_URL: http://blog-llama-cpp:8080/v1
+      LLAMACPP_MODELS: embeddinggemma-300m
+      ADMIN_ENDPOINTS_ENABLED: "false"
+      ADMIN_UI_ENABLED: "false"
+      ENABLE_PASSTHROUGH_ROUTES: "false"
+      REALTIME_ENABLED: "false"
+      MCP_ENABLED: "false"
+      LOGGING_ENABLED: "false"
+      USAGE_ENABLED: "false"
+      BUDGETS_ENABLED: "false"
     ports:
-      - "4000:4000"
+      - "4000:8080"
     depends_on:
       - blog-llama-cpp
     networks:

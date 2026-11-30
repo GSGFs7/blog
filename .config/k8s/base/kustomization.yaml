@@ -17,7 +17,22 @@ resources:
   - job-migrate.yaml
   - job-backup.yaml
   - configmap.yaml
-  - litellm.yaml
+  - gomodel.yaml
   - llama-cpp.yaml
   # use `scripts/k3s-sync-secrets.sh` to generate k8s secret
   # - secrets.yaml
+
+# Roll GoModel when its subPath-mounted configuration changes.
+replacements:
+  - source:
+      kind: ConfigMap
+      name: blog-gomodel-config
+      fieldPath: data.[config.yaml]
+    targets:
+      - select:
+          kind: Deployment
+          name: blog-gomodel
+        fieldPaths:
+          - spec.template.metadata.annotations.gomodel-config
+        options:
+          create: true
