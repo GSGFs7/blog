@@ -6,9 +6,9 @@ from .env import get_bool, get_str
 MODEL_NAME = get_str("MODEL_NAME")
 SENTENCE_TRANSFORMERS_HOME = get_str("SENTENCE_TRANSFORMERS_HOME")
 
-# LiteLLM
+# remote embeddings
 REMOTE_EMBEDDING_API_BASE = get_str(
-    "REMOTE_EMBEDDING_API_BASE", "http://blog-litellm:4000/v1"
+    "REMOTE_EMBEDDING_API_BASE", "http://blog-gomodel:8080/v1"
 )
 REMOTE_EMBEDDING_API_KEY = get_str("REMOTE_EMBEDDING_API_KEY", "sk-1234")
 REMOTE_EMBEDDING_MODEL_NAME = get_str(

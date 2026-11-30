@@ -2,7 +2,7 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: blog-litellm-ingress
+  name: blog-gomodel-ingress
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
@@ -22,9 +22,9 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: blog-litellm
+                name: blog-gomodel
                 port:
-                  number: 4000
+                  number: 8080
 
 ---
 apiVersion: networking.k8s.io/v1

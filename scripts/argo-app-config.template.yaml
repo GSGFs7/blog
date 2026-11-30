@@ -12,38 +12,9 @@ spec:
     kustomize:
       patches:
         - target:
+            group: networking.k8s.io
+            version: v1
             kind: Ingress
-            name: blog-ingress
-          patch: |-
-            - op: replace
-              path: /spec/rules/0/host
-              value: ${DOMAIN}
-            - op: replace
-              path: /spec/tls/0/hosts/0
-              value: ${DOMAIN}
-        - target:
-            kind: Ingress
-            name: blog-static-ingress
-          patch: |-
-            - op: replace
-              path: /spec/rules/0/host
-              value: ${DOMAIN}
-            - op: replace
-              path: /spec/tls/0/hosts/0
-              value: ${DOMAIN}
-        - target:
-            kind: Ingress
-            name: blog-litellm-ingress
-          patch: |-
-            - op: replace
-              path: /spec/rules/0/host
-              value: ${DOMAIN}
-            - op: replace
-              path: /spec/tls/0/hosts/0
-              value: ${DOMAIN}
-        - target:
-            kind: Ingress
-            name: blog-prometheus-ingress
           patch: |-
             - op: replace
               path: /spec/rules/0/host

@@ -20,9 +20,9 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: blog-litellm
+                name: blog-gomodel
                 port:
-                  number: 4000
+                  number: 8080
           - path: /favicon.ico
             pathType: Exact
             backend:
