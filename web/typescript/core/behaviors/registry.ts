@@ -1,13 +1,13 @@
-import { createAnnotationBehavior } from "./implementations/annotation";
 import { createArticleLinkBehavior } from "./implementations/article-links";
 import { createBlogHeaderBehavior } from "./implementations/blog-header";
-import { createCodeExpanderBehavior } from "./implementations/code-expander";
 import { createImagePlaceholderBehavior } from "./implementations/image-placeholder";
-import { createItalicEmojiBehavior } from "./implementations/italic-emoji";
 import { createMobileDecorationBehavior } from "./implementations/mobile-decoration";
 import { createNavbarAvatarBehavior } from "./implementations/navbar-avatar";
-import { createZoomBehavior } from "./implementations/zoom";
 import type { BehaviorDefinition } from "./types";
+
+function articleBehavior(name: keyof typeof import("./article")) {
+  return async () => (await import("./article"))[name];
+}
 
 export const behaviorRegistry = [
   {
@@ -20,7 +20,7 @@ export const behaviorRegistry = [
   },
   {
     selector: ".markdown-body pre, .markdown-body .terminal",
-    inline: createCodeExpanderBehavior,
+    load: articleBehavior("createCodeExpanderBehavior"),
   },
   {
     selector: "[data-mobile-undecorated]",
@@ -32,7 +32,7 @@ export const behaviorRegistry = [
   },
   {
     selector: ".markdown-body img",
-    inline: createZoomBehavior,
+    load: articleBehavior("createZoomBehavior"),
   },
   {
     selector: ".markdown-body a[href]",
@@ -40,10 +40,10 @@ export const behaviorRegistry = [
   },
   {
     selector: ".markdown-body em, .markdown-body i",
-    inline: createItalicEmojiBehavior,
+    load: articleBehavior("createItalicEmojiBehavior"),
   },
   {
     selector: ".markdown-body [data-note]",
-    inline: createAnnotationBehavior,
+    load: articleBehavior("createAnnotationBehavior"),
   },
 ] satisfies readonly BehaviorDefinition[];

@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -531,6 +533,21 @@ class TestMarkdownImageOptimization(TestCase):
 
 
 class TestMarkdownProductionEntrypoints(TestCase):
+    @override_settings(DEBUG=True, VITE_DEV_SERVER_URL="http://localhost:5173")
+    def test_preview_api_includes_module_urls_for_rendered_islands(self):
+        response = self.client.post(
+            "/api/markdown/render",
+            data=json.dumps({"markdown": "::counter{initial=3}"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('data-solid-island="Counter"', response.json()["html"])
+        self.assertEqual(
+            response.json()["island_modules"],
+            {"Counter": "http://localhost:5173/@islands/Counter.js"},
+        )
+
     def test_preview_api_uses_native_suffix(self):
         response = self.client.post(
             "/api/markdown/render",
@@ -544,6 +561,35 @@ class TestMarkdownProductionEntrypoints(TestCase):
         html = response.json()["html"]
         self.assertIn('data-domain="example.com"', html)
         self.assertNotIn("alert(1)", html)
+
+    @override_settings(DEBUG=False)
+    def test_preview_api_keeps_html_when_vite_manifest_is_unavailable(self):
+        for manifest_content in (None, "{invalid", "[]"):
+            with (
+                self.subTest(manifest_content=manifest_content),
+                TemporaryDirectory() as root,
+            ):
+                if manifest_content is not None:
+                    manifest = Path(root) / "dist" / "manifest.json"
+                    manifest.parent.mkdir()
+                    manifest.write_text(manifest_content, encoding="utf-8")
+
+                with (
+                    self.settings(STATIC_ROOT=root),
+                    self.assertLogs("api.routers.markdown", level="ERROR"),
+                ):
+                    response = self.client.post(
+                        "/api/markdown/render",
+                        data=json.dumps(
+                            {"markdown": "# Preview\n\n::counter{initial=3}"}
+                        ),
+                        content_type="application/json",
+                    )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('data-solid-island="Counter"', response.json()["html"])
+                self.assertIn("Preview</h1>", response.json()["html"])
+                self.assertEqual(response.json()["island_modules"], {})
 
     @patch("api.routers.markdown.logger.exception")
     @patch(

@@ -1,12 +1,16 @@
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { COMPONENTS } from "@/islands";
+import Counter from "@/islands/Counter/Counter.island";
 
-import { bootstrap, cleanup, setupIslands } from "./bootstrap";
+import { bootstrap, cleanup } from "./bootstrap";
 
-setupIslands(COMPONENTS);
+vi.mock("./island-loader", () => ({
+  loadIsland: async () => Counter,
+}));
+
+const modules = { Counter: "/counter.js" };
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -30,7 +34,7 @@ test("renders a non-SSR island with CSR", async () => {
   expect(island).not.toBeNull();
   expect(island).not.toHaveAttribute("data-solid-ssr");
 
-  bootstrap();
+  bootstrap(document, modules);
 
   await waitFor(() => {
     expect(screen.getByText("Count: 1024")).toBeInTheDocument();
@@ -47,7 +51,7 @@ test("renders a non-SSR island with CSR", async () => {
 test("bootstrap does not remount an already mounted island", async () => {
   document.body.innerHTML = '<div data-solid-island="Counter"></div>';
 
-  bootstrap();
+  bootstrap(document, modules);
   await waitFor(() => {
     expect(screen.getByRole("button")).toBeInTheDocument();
   });
@@ -55,7 +59,7 @@ test("bootstrap does not remount an already mounted island", async () => {
   flush();
   expect(screen.getByText("Count: 1")).toBeInTheDocument();
 
-  bootstrap();
+  bootstrap(document, modules);
   expect(screen.getByText("Count: 1")).toBeInTheDocument();
 });
 
@@ -69,7 +73,7 @@ test("cleanup and bootstrap only affect the swapped htmx target", async () => {
     </section>
   `;
 
-  bootstrap();
+  bootstrap(document, modules);
   await waitFor(() => {
     expect(screen.getAllByRole("button")).toHaveLength(2);
   });
@@ -85,7 +89,7 @@ test("cleanup and bootstrap only affect the swapped htmx target", async () => {
 
   cleanup(target);
   target.innerHTML = '<div data-solid-island="Counter"></div>';
-  bootstrap(target);
+  bootstrap(target, modules);
   await waitFor(() => {
     expect(screen.getAllByRole("button")).toHaveLength(2);
   });

@@ -1,18 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  setupIslands: vi.fn(),
   render: vi.fn(),
   adminPostEditor: vi.fn(() => null),
-  components: { Counter: vi.fn() },
-}));
-
-vi.mock("@/core/bootstrap", () => ({
-  setupIslands: mocks.setupIslands,
-}));
-
-vi.mock("@/islands", () => ({
-  COMPONENTS: mocks.components,
 }));
 
 vi.mock("@solidjs/web", async (importOriginal) => ({
@@ -26,7 +16,6 @@ vi.mock("./PostEditor", () => ({
 
 beforeEach(() => {
   vi.resetModules();
-  mocks.setupIslands.mockReset();
   mocks.render.mockReset();
   mocks.adminPostEditor.mockClear();
   document.body.innerHTML = "";
@@ -37,14 +26,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("sets up islands and skips mounting editor when no matching textarea exists", async () => {
+test("skips mounting editor when no matching textarea exists", async () => {
   document.body.innerHTML =
     '<textarea class="solid-markdown-editor" data-editor-target="summary"></textarea>';
 
   await import("./index");
   await Promise.resolve();
 
-  expect(mocks.setupIslands).toHaveBeenCalledWith(mocks.components);
   expect(mocks.render).not.toHaveBeenCalled();
   expect(document.body.children).toHaveLength(1);
 });
@@ -62,7 +50,6 @@ test("mounts AdminPostEditor before and hides the target content textarea", asyn
   await import("./index");
   await vi.waitFor(() => expect(mocks.render).toHaveBeenCalledOnce());
 
-  expect(mocks.setupIslands).toHaveBeenCalledWith(mocks.components);
   expect(textarea.style.display).toBe("none");
 
   const wrapper = textarea.previousElementSibling as HTMLElement;

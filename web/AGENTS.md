@@ -22,13 +22,13 @@
 ## Behaviors
 
 - A behavior's `mount()` may run on the initial document and repeatedly after `app:after-swap`; it must be safe to run more than once.
-- Add shared DOM enhancements through `web/typescript/core/behaviors/` and register them in `core/behaviors/index.ts`.
+- Add shared DOM enhancements through `web/typescript/core/behaviors/` and register them in `core/behaviors/registry.ts`. Article links are enhanced synchronously. Other article-only behaviors load from `article.ts` when their selectors match.
 - Use the behavior runtime's abort signal for listeners and do not mutate a subtree owned by a Solid island.
 
 ## Solid islands
 
-- Register every client island in `web/typescript/islands/index.ts`.
-- A template island rendered with `{% solid_island %}` also needs a compatible entry in `web/typescript/islands/ssr_registry.ts`; otherwise it fails in production.
+- Default-export islands mounted from HTML in `web/typescript/islands/**/Name.island.tsx`. Vite discovers them by filename, and Django sends module URLs for the island names present in each page or Markdown preview.
+- Provide a colocated `Name.ssr.ts` definition when rendering a template island with `{% solid_island %}`. The definition can supply placeholder props.
 - Markdown directive islands are client-rendered. Define allowed directives and props in `native/markdown/src/solid_island.rs` and preserve the sanitizer boundary. Music uses a build-time placeholder loaded by `api/markdown/islands.py`; the client replaces it rather than hydrating it.
 
 ## Styling boundaries

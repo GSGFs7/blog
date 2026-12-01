@@ -21,3 +21,5 @@ export function Counter(props: Readonly<{ initial?: unknown }>) {
     </div>
   );
 }
+
+export default Counter;

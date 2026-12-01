@@ -2,12 +2,11 @@
 
 import { render, hydrate } from "@solidjs/web";
 
-import type { ComponentProps, ComponentRegistry } from "@/types";
+import type { ComponentProps, IslandModuleUrls } from "@/types";
 
+import { loadIsland } from "./island-loader";
 import { APP_PAGE_EVENT, type PageSwapDetail } from "./navigation/contracts"; // subdir, avoid bundle split
 import { isPreserved } from "./navigation/runtime/preservation";
-
-let registry: ComponentRegistry = {};
 
 export type IslandElement = HTMLElement & {
   __solidDispose__?: () => void;
@@ -24,7 +23,7 @@ function parseProps(componentName: string, propsJSON: string | null): ComponentP
 }
 
 // mount solid component
-async function mountIsland(element: IslandElement): Promise<void> {
+async function mountIsland(element: IslandElement, modules: IslandModuleUrls): Promise<void> {
   if (element.__solidDispose__ || element.__solidMountToken__) {
     // avoid duplicate mounting
     return;
@@ -37,13 +36,13 @@ async function mountIsland(element: IslandElement): Promise<void> {
   try {
     // get the component
     const componentName = element.dataset.solidIsland as string;
-    const loadComponent = registry[componentName];
-    if (!loadComponent) {
+    const url = Object.hasOwn(modules, componentName) ? modules[componentName] : undefined;
+    if (typeof url !== "string") {
       console.warn(`Solid component '${componentName}' not found in registry.`);
       return;
     }
 
-    const Component = await loadComponent();
+    const Component = await loadIsland(url);
     if (!element.isConnected || element.__solidMountToken__ !== token) {
       return;
     }
@@ -74,6 +73,10 @@ async function mountIsland(element: IslandElement): Promise<void> {
       element.replaceChildren();
       element.__solidDispose__ = render(() => <Component {...props} />, element);
     }
+  } catch (error) {
+    if (element.isConnected && element.__solidMountToken__ === token) {
+      console.error(`Failed to mount Solid island '${element.dataset.solidIsland}':`, error);
+    }
   } finally {
     if (element.__solidMountToken__ === token) {
       delete element.__solidMountToken__;
@@ -81,19 +84,43 @@ async function mountIsland(element: IslandElement): Promise<void> {
   }
 }
 
-export function bootstrap(root: ParentNode = document) {
-  root.querySelectorAll("[data-solid-island]").forEach((element) => {
-    void mountIsland(element as IslandElement);
-  });
+function pageModules(document: Document): IslandModuleUrls {
+  const registry = document.body?.querySelector<HTMLTemplateElement>(
+    ":scope > template#app-island-registry",
+  );
+  if (!registry?.dataset.modules) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(registry.dataset.modules) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as IslandModuleUrls) : {};
+  } catch (error) {
+    console.error("Failed to parse island registry:", error);
+    return {};
+  }
+}
+
+function findIslands(root: ParentNode): IslandElement[] {
+  const elements = Array.from(root.querySelectorAll<IslandElement>("[data-solid-island]"));
+  if (root instanceof HTMLElement && root.matches("[data-solid-island]")) {
+    elements.unshift(root);
+  }
+  return elements;
+}
+
+export function bootstrap(root: ParentNode = document, modules?: IslandModuleUrls) {
+  const islands = findIslands(root);
+  if (islands.length) {
+    const urls = modules ?? pageModules(root.ownerDocument ?? document);
+    for (const island of islands) {
+      void mountIsland(island, urls);
+    }
+  }
 }
 
 export function cleanup(root: ParentNode, preservedRoots: readonly HTMLElement[] = []) {
-  const elements = Array.from(root.querySelectorAll<IslandElement>("[data-solid-island]"));
-  if (root instanceof HTMLElement && root.matches("[data-solid-island]")) {
-    elements.unshift(root as IslandElement);
-  }
-
-  for (const island of elements) {
+  for (const island of findIslands(root)) {
     if (isPreserved(island, preservedRoots)) {
       continue;
     }
@@ -112,9 +139,7 @@ function handleAfterSwap(event: CustomEvent<PageSwapDetail>) {
   bootstrap(event.detail.root);
 }
 
-export function setupIslands(components: ComponentRegistry) {
-  registry = components;
-
+export function setupIslands() {
   // init
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => bootstrap());

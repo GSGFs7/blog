@@ -6,7 +6,7 @@ import { cleanup as cleanupIslands } from "@/core/bootstrap";
 import { preparePreservation } from "@/core/navigation/runtime/preservation";
 
 import { coverBackground, extractMusicMetadata } from "./metadata";
-import MusicDock from "./MusicDock.island";
+import MusicDock from "./MusicDock";
 import MusicTrack from "./MusicTrack.island";
 import { player } from "./player";
 import type { MusicMetadata } from "./types";

@@ -141,10 +141,11 @@ test("falls back to default KaTeX CSS URL when dataset.katexCssUrl is omitted", 
 });
 
 test("renders initial markdown with frontmatter stripped and invokes bootstrap lifecycle", async () => {
+  const modules = { Chart: "/static/dist/island-Chart.js" };
   const fetchMock = vi.fn(async () => ({
     ok: true,
     status: 200,
-    json: async () => ({ html: "<h1>Hello</h1>" }),
+    json: async () => ({ html: "<h1>Hello</h1>", island_modules: modules }),
   }));
   vi.stubGlobal("fetch", fetchMock);
 
@@ -174,7 +175,7 @@ test("renders initial markdown with frontmatter stripped and invokes bootstrap l
   });
 
   expect(bootstrapMocks.cleanup).toHaveBeenCalledWith(contentContainer);
-  expect(bootstrapMocks.bootstrap).toHaveBeenCalledWith(contentContainer);
+  expect(bootstrapMocks.bootstrap).toHaveBeenCalledWith(contentContainer, modules);
 });
 
 test("debounces markdown rendering by 300ms while syncing hidden textarea immediately", async () => {
@@ -182,7 +183,7 @@ test("debounces markdown rendering by 300ms while syncing hidden textarea immedi
   const fetchMock = vi.fn(async () => ({
     ok: true,
     status: 200,
-    json: async () => ({ html: "<p>ab</p>" }),
+    json: async () => ({ html: "<p>ab</p>", island_modules: {} }),
   }));
   vi.stubGlobal("fetch", fetchMock);
 

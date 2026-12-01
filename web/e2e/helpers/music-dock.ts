@@ -1,4 +1,34 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { expect, test } from "@playwright/test";
+
+function withMusicTrackRegistry(html: string): string {
+  return html.replace(
+    /(<template id="app-island-registry" data-modules=")([^"]*)(")/,
+    (_, prefix: string, encoded: string, suffix: string) => {
+      const modules = JSON.parse(encoded.replaceAll("&quot;", '"')) as Record<string, string>;
+      if (!modules.MusicTrack && modules.Counter) {
+        if (modules.Counter.endsWith("/@islands/Counter.js")) {
+          modules.MusicTrack = modules.Counter.replace(
+            "/@islands/Counter.js",
+            "/@islands/MusicTrack.js",
+          );
+        } else {
+          const manifest = JSON.parse(
+            readFileSync(resolve(process.cwd(), "web/static/dist/manifest.json"), "utf8"),
+          ) as Record<string, { file: string }>;
+          const file = manifest["island-loader:MusicTrack"]?.file;
+          if (!file) {
+            throw new Error("MusicTrack island loader missing from Vite manifest.json");
+          }
+          modules.MusicTrack = modules.Counter.replace(/[^/]+$/, file);
+        }
+      }
+      return `${prefix}${JSON.stringify(modules).replaceAll('"', "&quot;")}${suffix}`;
+    },
+  );
+}
 
 function silentWave(): Buffer {
   const samples = 8_000 * 60;
@@ -41,13 +71,13 @@ export function musicDockNavigationTest(mode: "native" | "htmx", cacheMiss = fal
     );
     await page.route(/\/test$/, async (route) => {
       const response = await route.fetch();
-      await route.fulfill({
-        response,
-        body: (await response.text()).replace(
+      const body = withMusicTrackRegistry(
+        (await response.text()).replace(
           "</main>",
           '<div data-solid-island="MusicTrack" data-props=\'{"src":"/dock-test.wav"}\'></div></main>',
         ),
-      });
+      );
+      await route.fulfill({ response, body });
     });
     await page.goto("/test");
     await expect(page.locator('meta[name="page-navigation-mode"]')).toHaveAttribute(

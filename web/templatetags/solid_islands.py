@@ -4,8 +4,10 @@ from pathlib import Path
 
 from django import template
 from django.conf import settings
-from django.utils.html import format_html
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html, format_html_join
+from django.utils.safestring import SafeString, mark_safe
+
+from web.island_assets import island_registry_assets
 
 register = template.Library()
 
@@ -43,4 +45,23 @@ def solid_island(name: str, **props):
         name,
         json.dumps(merged_props, separators=(",", ":")),
         mark_safe(html),
+    )
+
+
+@register.simple_block_tag
+def island_registry(content: SafeString):
+    assets = island_registry_assets(content)
+    if not assets.modules:
+        return content
+
+    preloads = format_html_join(
+        "",
+        '<link rel="modulepreload" href="{}" crossorigin>',
+        ((url,) for url in assets.preloads),
+    )
+    return format_html(
+        '{}{}<template id="app-island-registry" data-modules="{}"></template>',
+        content,
+        preloads,
+        json.dumps(assets.modules, separators=(",", ":")),
     )

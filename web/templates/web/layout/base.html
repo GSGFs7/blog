@@ -37,6 +37,7 @@
   <meta name="app-dynamic-head-end" content="">
 </head>
 <body class="site-body" hx-boost="true" hx-ext="head-support, preload, app-page-lifecycle">
+{% island_registry %}
 <header class="site-header">
   {% include "web/partials/globals/navbar.html" %}
 </header>
@@ -50,5 +51,6 @@
 </div>
 
 <div id="app-persistent-root" data-app-preserve></div>
+{% endisland_registry %}
 </body>
 </html>
