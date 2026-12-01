@@ -8,7 +8,7 @@ import httpx2
 from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import TestCase, override_settings
 from PIL import Image as PILImage
 
 from api.models import Guest
@@ -19,6 +19,14 @@ from api.services.avatar import (
 )
 from api.tasks import sync_guest_avatar_task
 from core.r2 import RateLimited
+from media_service.models import MirroredImage
+from media_service.services.mirror import (
+    AVATAR_PROFILE,
+    COMMENT_IMAGE_PROFILE,
+    ImageMirrorService,
+    ImageMirrorValidationError,
+    MirrorProfile,
+)
 
 # Public IP (former example.com); cannot use RFC 5737 (is_global=False).
 PUBLIC_IPS = [IPv4Address("93.184.216.34")]
@@ -39,7 +47,35 @@ def _make_image(
     return buf.getvalue()
 
 
-class AvatarServiceTest(SimpleTestCase):
+def _make_animated_gif(
+    size: tuple[int, int] = (120, 80),
+    colors: tuple[str, ...] = ("red", "green", "blue"),
+    duration: int = 80,
+) -> bytes:
+    frames = [PILImage.new("RGB", size, color) for color in colors]
+    buf = BytesIO()
+    frames[0].save(
+        buf,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=duration,
+        loop=0,
+    )
+    return buf.getvalue()
+
+
+def _make_mirrored(checksum: str = "a" * 64) -> MirroredImage:
+    return MirroredImage.objects.create(
+        checksum=checksum,
+        file=f"mirror/{checksum[:2]}/{checksum[2:4]}/{checksum}.webp",
+        width=160,
+        height=160,
+        file_size=123,
+    )
+
+
+class AvatarServiceTest(TestCase):
     def setUp(self):
         self.temp_dir = TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
@@ -67,8 +103,8 @@ class AvatarServiceTest(SimpleTestCase):
         )
 
         with patch.object(self.storage, "save", wraps=self.storage.save) as save_mock:
-            url1 = service.mirror("https://avatars.example/u/1")
-            url2 = service.mirror("https://avatars.example/u/1?v=2")
+            mirrored1 = service.mirror("https://avatars.example/u/1")
+            mirrored2 = service.mirror("https://avatars.example/u/1?v=2")
 
         self.assertEqual(
             [str(request.url) for request in requests],
@@ -78,13 +114,16 @@ class AvatarServiceTest(SimpleTestCase):
             self.assertEqual(request.headers["Host"], "avatars.example")
             self.assertEqual(request.extensions["sni_hostname"], "avatars.example")
 
-        self.assertEqual(url1, url2)
-        self.assertTrue(url1.startswith("/media/avatars/"))
-        self.assertTrue(url1.endswith(".webp"))
+        self.assertEqual(mirrored1.pk, mirrored2.pk)
+        self.assertEqual(MirroredImage.objects.count(), 1)
+        self.assertTrue(mirrored1.url.startswith("/media/mirror/"))
+        self.assertTrue(mirrored1.url.endswith(".webp"))
+        self.assertEqual(mirrored1.width, 160)
+        self.assertEqual(mirrored1.height, 160)
+        self.assertFalse(mirrored1.is_animated)
         self.assertEqual(save_mock.call_count, 1)
 
-        key = url1.removeprefix("/media/")
-        with self.storage.open(key, "rb") as stored:
+        with self.storage.open(mirrored1.file.name, "rb") as stored:
             with PILImage.open(stored) as img:
                 self.assertEqual(img.format, "WEBP")
                 self.assertEqual(img.size, (160, 160))
@@ -100,11 +139,72 @@ class AvatarServiceTest(SimpleTestCase):
             ),
         )
 
-        url = service.mirror("https://avatars.example/small")
-        key = url.removeprefix("/media/")
-        with self.storage.open(key, "rb") as stored:
+        mirrored = service.mirror("https://avatars.example/small")
+        self.assertEqual((mirrored.width, mirrored.height), (48, 48))
+        with self.storage.open(mirrored.file.name, "rb") as stored:
             with PILImage.open(stored) as img:
                 self.assertEqual(img.size, (48, 48))
+
+    def test_comment_profile_preserves_aspect_ratio_and_animation(self):
+        wide_png = _make_image("PNG", (2400, 1200), "RGB", "navy")
+        gif_bytes = _make_animated_gif((120, 80), ("red", "green", "blue"), duration=90)
+
+        def handler(request):
+            if request.url.path == "/wide.png":
+                return httpx2.Response(200, content=wide_png)
+            return httpx2.Response(200, content=gif_bytes)
+
+        service = ImageMirrorService(
+            storage=self.storage,
+            resolver=_public_resolver,
+            transport=httpx2.MockTransport(handler),
+        )
+
+        wide_mirrored = service.mirror(
+            "https://images.example/wide.png", profile=COMMENT_IMAGE_PROFILE
+        )
+        self.assertEqual((wide_mirrored.width, wide_mirrored.height), (1920, 960))
+        self.assertFalse(wide_mirrored.is_animated)
+
+        gif_mirrored = service.mirror(
+            "https://images.example/anim.gif", profile=COMMENT_IMAGE_PROFILE
+        )
+        self.assertEqual((gif_mirrored.width, gif_mirrored.height), (120, 80))
+        self.assertTrue(gif_mirrored.is_animated)
+        with self.storage.open(gif_mirrored.file.name, "rb") as stored:
+            with PILImage.open(stored) as img:
+                self.assertEqual(img.format, "WEBP")
+                self.assertTrue(getattr(img, "is_animated", False))
+                self.assertEqual(getattr(img, "n_frames", 1), 3)
+
+        # Avatar profile still flattens animation and square-crops
+        avatar_gif = service.mirror(
+            "https://images.example/anim.gif", profile=AVATAR_PROFILE
+        )
+        self.assertEqual((avatar_gif.width, avatar_gif.height), (80, 80))
+        self.assertFalse(avatar_gif.is_animated)
+        self.assertNotEqual(gif_mirrored.pk, avatar_gif.pk)
+
+    def test_animated_image_rejects_excessive_frames(self):
+        gif_bytes = _make_animated_gif(
+            (60, 60), ("red", "green", "blue", "yellow", "cyan")
+        )
+        service = ImageMirrorService(
+            storage=self.storage,
+            resolver=_public_resolver,
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(200, content=gif_bytes)
+            ),
+        )
+        strict_profile = MirrorProfile(
+            max_size=1920,
+            preserve_animation=True,
+            max_frames=3,
+        )
+        with self.assertRaisesMessage(
+            ImageMirrorValidationError, "Image has too many animation frames"
+        ):
+            service.mirror("https://images.example/anim.gif", profile=strict_profile)
 
     def test_normalize_preserves_png_color_key_transparency(self):
         for mode, transparent, opaque in (
@@ -117,14 +217,16 @@ class AvatarServiceTest(SimpleTestCase):
                     image.putpixel((0, 0), transparent)
                     image.save(source, format="PNG", transparency=transparent)
 
-                normalized = self.service._normalizer.normalize(source.getvalue())
-                with PILImage.open(BytesIO(normalized)) as image:
+                normalized = self.service._normalizer.normalize(
+                    source.getvalue(), AVATAR_PROFILE
+                )
+                with PILImage.open(BytesIO(normalized.data)) as image:
                     self.assertEqual(image.format, "WEBP")
                     self.assertEqual(image.mode, "RGBA")
                     self.assertEqual(image.getpixel((0, 0))[3], 0)
                     self.assertEqual(image.getpixel((1, 1))[3], 255)
 
-    async def test_amirror_follows_redirects_and_returns_managed_url(self):
+    async def test_amirror_follows_redirects_and_returns_managed_model(self):
         png_bytes = _make_image("PNG", (200, 200), "RGB", "green")
         requests = []
         lookups = []
@@ -157,7 +259,7 @@ class AvatarServiceTest(SimpleTestCase):
             resolver=resolver,
             async_transport=httpx2.MockTransport(handler),
         )
-        url = await service.amirror("https://avatars.example/redirect")
+        mirrored = await service.amirror("https://avatars.example/redirect")
 
         self.assertEqual(
             lookups,
@@ -200,8 +302,8 @@ class AvatarServiceTest(SimpleTestCase):
                 ),
             ],
         )
-        self.assertTrue(url.startswith("/media/avatars/"))
-        self.assertTrue(AvatarService.is_managed_url(url))
+        self.assertTrue(mirrored.url.startswith("/media/mirror/"))
+        self.assertTrue(AvatarService.is_managed_url(mirrored.url))
 
     @override_settings(
         MEDIA_URL="/media/",
@@ -209,14 +311,26 @@ class AvatarServiceTest(SimpleTestCase):
         S3_PUBLIC_DOMAIN="",
     )
     def test_mirror_skips_already_managed_url(self):
+        checksum = "a" * 64
+        existing = _make_mirrored(checksum)
         for url in (
-            "https://img.gsgfs.moe/avatars/ab/cd/abcd.webp",
-            "/media/avatars/aa/bb/aabb.webp",
-            "/media/avatars/" + "a" * (500 - len("/media/avatars/")),
+            f"https://img.gsgfs.moe/mirror/aa/aa/{checksum}.webp",
+            f"/media/mirror/aa/aa/{checksum}.webp",
         ):
             with self.subTest(url=url):
                 self.assertTrue(self.service.is_managed_url(url))
-                self.assertEqual(self.service.mirror(url), url)
+                self.assertEqual(self.service.mirror(url).pk, existing.pk)
+
+        self.assertTrue(
+            ImageMirrorService.is_site_managed_url(
+                "https://img.gsgfs.moe/images/raw/aa/bb/test.png"
+            )
+        )
+        self.assertFalse(
+            ImageMirrorService.is_managed_url(
+                "https://img.gsgfs.moe/images/raw/aa/bb/test.png"
+            )
+        )
 
     @override_settings(
         MEDIA_URL="/media/",
@@ -226,29 +340,29 @@ class AvatarServiceTest(SimpleTestCase):
     def test_is_managed_url_rejects_invalid_urls(self):
         for url in (
             "",
-            "javascript://img.gsgfs.moe/avatars/x",
-            "http://img.gsgfs.moe/avatars/x",
-            "https://user@img.gsgfs.moe/avatars/ab/cd/abcd.webp",
-            "https://img.gsgfs.moe:443/avatars/x",
-            "https://img.gsgfs.moe/avatars/ab/cd/abcd.webp?v=1",
-            "https://img.gsgfs.moe/avatars/ab/cd/abcd.webp#x",
-            "/media/avatars/x?",
-            "/media/avatars/x#",
-            "/media/avatars/../../secret",
-            "/media/avatars/%2e%2e/secret",
-            "/media/avatars/./x",
-            "/media/avatars/a//x",
-            "/media/avatars/a%2f%2fx",
-            "/media/avatars/a\\x",
-            "/media/avatars/a%5cx",
-            "/media/avatars/a b",
-            "/media/avatars/x\t",
-            "/media/avatars/x\x1f",
-            "/media/avatars/x\x7f",
-            "/media/avatars/x\u00a0",
-            "/media/avatars/",
-            "///media/avatars/x",
-            "/media/avatars/" + "a" * 500,
+            "javascript://img.gsgfs.moe/mirror/x",
+            "http://img.gsgfs.moe/mirror/x",
+            "https://user@img.gsgfs.moe/mirror/ab/cd/abcd.webp",
+            "https://img.gsgfs.moe:443/mirror/x",
+            "https://img.gsgfs.moe/mirror/ab/cd/abcd.webp?v=1",
+            "https://img.gsgfs.moe/mirror/ab/cd/abcd.webp#x",
+            "/media/mirror/x?",
+            "/media/mirror/x#",
+            "/media/mirror/../../secret",
+            "/media/mirror/%2e%2e/secret",
+            "/media/mirror/./x",
+            "/media/mirror/a//x",
+            "/media/mirror/a%2f%2fx",
+            "/media/mirror/a\\x",
+            "/media/mirror/a%5cx",
+            "/media/mirror/a b",
+            "/media/mirror/x\t",
+            "/media/mirror/x\x1f",
+            "/media/mirror/x\x7f",
+            "/media/mirror/x\u00a0",
+            "/media/mirror/",
+            "///media/mirror/x",
+            "/media/mirror/" + "a" * 500,
         ):
             with self.subTest(url=url):
                 self.assertFalse(self.service.is_managed_url(url))
@@ -260,19 +374,19 @@ class AvatarServiceTest(SimpleTestCase):
     )
     def test_is_managed_url_matches_configured_origins_and_paths(self):
         for url in (
-            "HTTPS://MEDIA.EXAMPLE/custom/avatars/x",
-            "https://cdn.example:8443/custom/avatars/x",
-            "https://storage.example/bucket/avatars/x",
+            "HTTPS://MEDIA.EXAMPLE/custom/mirror/x",
+            "https://cdn.example:8443/custom/mirror/x",
+            "https://storage.example/bucket/mirror/x",
         ):
             with self.subTest(url=url):
                 self.assertTrue(self.service.is_managed_url(url))
 
         for url in (
-            "/custom/avatars/x",
-            "http://media.example/custom/avatars/x",
-            "https://cdn.example/custom/avatars/x",
-            "https://cdn.example:8443/avatars/x",
-            "https://storage.example/avatars/x",
+            "/custom/mirror/x",
+            "http://media.example/custom/mirror/x",
+            "https://cdn.example/custom/mirror/x",
+            "https://cdn.example:8443/mirror/x",
+            "https://storage.example/mirror/x",
         ):
             with self.subTest(url=url):
                 self.assertFalse(self.service.is_managed_url(url))
@@ -280,10 +394,10 @@ class AvatarServiceTest(SimpleTestCase):
     def test_mirror_rejects_invalid_managed_prefix_urls_before_dns(self):
         with patch.object(self.service._downloader, "_resolver") as resolver:
             for url in (
-                "javascript://img.gsgfs.moe/avatars/x",
-                "http://img.gsgfs.moe/avatars/x",
-                "/media/avatars/../x",
-                "/media/avatars/" + "a" * 500,
+                "javascript://img.gsgfs.moe/mirror/x",
+                "http://img.gsgfs.moe/mirror/x",
+                "/media/mirror/../x",
+                "/media/mirror/" + "a" * 500,
             ):
                 with self.subTest(url=url), self.assertRaises(AvatarValidationError):
                     self.service.mirror(url)
@@ -421,8 +535,8 @@ class AvatarServiceTest(SimpleTestCase):
             transport=httpx2.MockTransport(handler),
         )
         with (
-            patch("api.services.avatar.monotonic", side_effect=lambda: now),
-            self.assertRaisesMessage(AvatarRetryableError, "Avatar download timed out"),
+            patch("media_service.services.mirror.monotonic", side_effect=lambda: now),
+            self.assertRaisesMessage(AvatarRetryableError, "Image download timed out"),
         ):
             service.mirror("https://avatars.example/start")
 
@@ -449,11 +563,11 @@ class AvatarServiceTest(SimpleTestCase):
         )
         url = "https://avatars.example/start"
         with self.assertRaisesMessage(
-            AvatarValidationError, "Avatar redirect URL is invalid"
+            AvatarValidationError, "Image redirect URL is invalid"
         ):
             service.mirror(url)
         with self.assertRaisesMessage(
-            AvatarValidationError, "Avatar redirect URL is invalid"
+            AvatarValidationError, "Image redirect URL is invalid"
         ):
             await service.amirror(url)
 
@@ -469,7 +583,7 @@ class AvatarServiceTest(SimpleTestCase):
         with (
             patch.object(self.storage, "save", side_effect=RateLimited("rate limited")),
             self.assertRaisesMessage(
-                AvatarRetryableError, "Avatar storage unavailable"
+                AvatarRetryableError, "Mirror storage unavailable"
             ),
         ):
             service.mirror("https://avatars.example/avatar")
@@ -520,39 +634,42 @@ class AvatarServiceTest(SimpleTestCase):
 class SyncGuestAvatarTaskAndCommandTest(TestCase):
     @override_settings(MEDIA_URL="/media/")
     def test_sync_guest_avatars_command_limits_eligible_guests(self):
-        managed_url = "/media/avatars/11/22/1122.webp"
-        Guest.objects.create(name="Managed", email="ok@example.com", avatar=managed_url)
+        existing_avatar = _make_mirrored("1" * 64)
+        Guest.objects.create(
+            name="Managed", email="ok@example.com", avatar=existing_avatar
+        )
         Guest.objects.create(name="Empty", email="empty@example.com")
         later_guest = Guest.objects.create(
             pk=UUID(int=2),
             name="Later",
             email="later@example.com",
-            avatar="https://avatars.example/later.png",
+            avatar_source_url="https://avatars.example/later.png",
         )
         first_guest = Guest.objects.create(
             pk=UUID(int=1),
             name="First",
             email="first@example.com",
-            avatar="https://avatars.example/first.png",
+            avatar_source_url="https://avatars.example/first.png",
         )
         Guest.objects.filter(pk=later_guest.pk).update(
             created_at=first_guest.created_at
         )
 
         out = StringIO()
-        with patch.object(AvatarService, "mirror", return_value=managed_url) as mirror:
+        with patch.object(
+            AvatarService, "mirror", return_value=existing_avatar
+        ) as mirror:
             call_command("sync_guest_avatars", "--limit", "1", stdout=out)
             mirror.assert_called_once_with("https://avatars.example/first.png")
 
         self.assertIn("synced=1, skipped=2, failed=0", out.getvalue())
         first_guest.refresh_from_db()
         later_guest.refresh_from_db()
-        self.assertEqual(first_guest.avatar, managed_url)
+        self.assertEqual(first_guest.avatar_id, existing_avatar.pk)
         self.assertEqual(
             first_guest.avatar_source_url, "https://avatars.example/first.png"
         )
-        self.assertEqual(later_guest.avatar, "https://avatars.example/later.png")
-        self.assertEqual(later_guest.avatar_source_url, "")
+        self.assertIsNone(later_guest.avatar_id)
 
     def test_sync_guest_avatars_command_rejects_negative_limit(self):
         with self.assertRaisesMessage(CommandError, "--limit must be non-negative"):
@@ -562,14 +679,14 @@ class SyncGuestAvatarTaskAndCommandTest(TestCase):
         guest = Guest.objects.create(
             name="Alice",
             email="alice@example.com",
-            avatar="",
             avatar_source_url="https://avatars.example/current.png",
         )
+        mirrored = _make_mirrored("a" * 64)
 
         with patch.object(
             AvatarService,
             "mirror",
-            return_value="https://img.gsgfs.moe/avatars/aa/bb/aabb.webp",
+            return_value=mirrored,
         ) as mirror_mock:
             stale_result = sync_guest_avatar_task(
                 str(guest.pk), "https://avatars.example/old.png"
@@ -580,25 +697,26 @@ class SyncGuestAvatarTaskAndCommandTest(TestCase):
             result = sync_guest_avatar_task(
                 str(guest.pk), "https://avatars.example/current.png"
             )
-            self.assertEqual(result, "https://img.gsgfs.moe/avatars/aa/bb/aabb.webp")
+            self.assertEqual(result, mirrored.url)
 
         guest.refresh_from_db()
-        self.assertEqual(guest.avatar, "https://img.gsgfs.moe/avatars/aa/bb/aabb.webp")
+        self.assertEqual(guest.avatar_id, mirrored.pk)
 
     def test_sync_guest_avatar_task_does_not_overwrite_concurrent_login(self):
         guest = Guest.objects.create(
             name="Bob",
             email="bob@example.com",
-            avatar="",
             avatar_source_url="https://avatars.example/old.png",
         )
+        new_mirrored = _make_mirrored("2" * 64)
+        old_mirrored = _make_mirrored("3" * 64)
 
-        def concurrent_mirror(_self, _url: str) -> str:
+        def concurrent_mirror(_self, _url: str) -> MirroredImage:
             Guest.objects.filter(pk=guest.pk).update(
-                avatar="https://img.gsgfs.moe/avatars/ne/ww/neww.webp",
+                avatar=new_mirrored,
                 avatar_source_url="https://avatars.example/new.png",
             )
-            return "https://img.gsgfs.moe/avatars/ol/dd/oldd.webp"
+            return old_mirrored
 
         with patch.object(AvatarService, "mirror", concurrent_mirror):
             result = sync_guest_avatar_task(
@@ -607,22 +725,24 @@ class SyncGuestAvatarTaskAndCommandTest(TestCase):
 
         self.assertIsNone(result)
         guest.refresh_from_db()
-        self.assertEqual(guest.avatar, "https://img.gsgfs.moe/avatars/ne/ww/neww.webp")
+        self.assertEqual(guest.avatar_id, new_mirrored.pk)
         self.assertEqual(guest.avatar_source_url, "https://avatars.example/new.png")
 
     def test_sync_guest_avatars_command_skips_concurrently_updated_guest(self):
         guest = Guest.objects.create(
             name="Charlie",
             email="charlie@example.com",
-            avatar="https://avatars.githubusercontent.com/u/3?v=4",
+            avatar_source_url="https://avatars.githubusercontent.com/u/3?v=4",
         )
+        new_mirrored = _make_mirrored("4" * 64)
+        old_mirrored = _make_mirrored("5" * 64)
 
-        def concurrent_mirror(_self, _url: str) -> str:
+        def concurrent_mirror(_self, _url: str) -> MirroredImage:
             Guest.objects.filter(pk=guest.pk).update(
-                avatar="https://img.gsgfs.moe/avatars/ne/ww/neww.webp",
+                avatar=new_mirrored,
                 avatar_source_url="https://avatars.githubusercontent.com/u/3?v=5",
             )
-            return "https://img.gsgfs.moe/avatars/ol/dd/oldd.webp"
+            return old_mirrored
 
         out = StringIO()
         with patch.object(AvatarService, "mirror", concurrent_mirror):
@@ -630,21 +750,23 @@ class SyncGuestAvatarTaskAndCommandTest(TestCase):
 
         self.assertIn("synced=0, skipped=1, failed=0", out.getvalue())
         guest.refresh_from_db()
-        self.assertEqual(guest.avatar, "https://img.gsgfs.moe/avatars/ne/ww/neww.webp")
+        self.assertEqual(guest.avatar_id, new_mirrored.pk)
         self.assertEqual(
             guest.avatar_source_url, "https://avatars.githubusercontent.com/u/3?v=5"
         )
 
     def test_sync_guest_avatars_command_migrates_external_only(self):
+        managed_avatar = _make_mirrored("6" * 64)
+        new_avatar = _make_mirrored("7" * 64)
         external_guest = Guest.objects.create(
             name="External",
             email="ext@example.com",
-            avatar="https://avatars.githubusercontent.com/u/1?v=4",
+            avatar_source_url="https://avatars.githubusercontent.com/u/1?v=4",
         )
         managed_guest = Guest.objects.create(
             name="Managed",
             email="ok@example.com",
-            avatar="https://img.gsgfs.moe/avatars/11/22/1122.webp",
+            avatar=managed_avatar,
             avatar_source_url="https://avatars.githubusercontent.com/u/2?v=4",
         )
 
@@ -658,7 +780,7 @@ class SyncGuestAvatarTaskAndCommandTest(TestCase):
         with patch.object(
             AvatarService,
             "mirror",
-            return_value="https://img.gsgfs.moe/avatars/cc/dd/ccdd.webp",
+            return_value=new_avatar,
         ) as mirror_mock:
             call_command("sync_guest_avatars", stdout=out)
             mirror_mock.assert_called_once_with(
@@ -667,13 +789,9 @@ class SyncGuestAvatarTaskAndCommandTest(TestCase):
 
         external_guest.refresh_from_db()
         managed_guest.refresh_from_db()
-        self.assertEqual(
-            external_guest.avatar, "https://img.gsgfs.moe/avatars/cc/dd/ccdd.webp"
-        )
+        self.assertEqual(external_guest.avatar_id, new_avatar.pk)
         self.assertEqual(
             external_guest.avatar_source_url,
             "https://avatars.githubusercontent.com/u/1?v=4",
         )
-        self.assertEqual(
-            managed_guest.avatar, "https://img.gsgfs.moe/avatars/11/22/1122.webp"
-        )
+        self.assertEqual(managed_guest.avatar_id, managed_avatar.pk)

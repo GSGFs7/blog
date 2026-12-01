@@ -7,3 +7,4 @@ class MarkdownRenderRequest(Schema):
 
 class MarkdownRenderResponse(Schema):
     html: str
+    island_modules: dict[str, str]

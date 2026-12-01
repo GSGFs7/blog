@@ -13,6 +13,7 @@ from PIL import Image as PILImage
 from api.models import Guest, OAuthIdentity, OAuthProvider
 from api.services.avatar import AvatarService
 from api.services.oauth import OAuthService
+from media_service.models import MirroredImage
 
 
 def _make_png_bytes(color: str, size: tuple[int, int] = (200, 120)) -> bytes:
@@ -119,7 +120,7 @@ class OAuthServiceTest(TransactionTestCase):
                 code="authorization-code",
                 redirect_uri="https://blog.example/callback",
             )
-            first_avatar = identity.guest.avatar
+            first_avatar = identity.guest.avatar_url
 
             user_name = "Updated User"
             avatar_bytes = _make_png_bytes("blue")
@@ -131,16 +132,18 @@ class OAuthServiceTest(TransactionTestCase):
         self.assertEqual(identity.pk, updated_identity.pk)
         self.assertEqual(await Guest.objects.acount(), 1)
         self.assertEqual(await OAuthIdentity.objects.acount(), 1)
-        identity = await OAuthIdentity.objects.select_related("guest").aget()
+        identity = await OAuthIdentity.objects.select_related(
+            "guest", "guest__avatar"
+        ).aget()
         self.assertEqual(identity.user_id, "provider-user-id")
         self.assertEqual(identity.access_token, "access-token")
         self.assertEqual(identity.refresh_token, "refresh-token")
         self.assertEqual(identity.guest.name, "Updated User")
         self.assertEqual(identity.guest.email, "user@example.com")
-        self.assertTrue(first_avatar.startswith("/media/avatars/"))
-        self.assertTrue(identity.guest.avatar.startswith("/media/avatars/"))
-        self.assertTrue(identity.guest.avatar.endswith(".webp"))
-        self.assertNotEqual(first_avatar, identity.guest.avatar)
+        self.assertTrue(first_avatar.startswith("/media/mirror/"))
+        self.assertTrue(identity.guest.avatar_url.startswith("/media/mirror/"))
+        self.assertTrue(identity.guest.avatar_url.endswith(".webp"))
+        self.assertNotEqual(first_avatar, identity.guest.avatar_url)
         self.assertEqual(
             identity.guest.avatar_source_url, "https://example.com/avatar.png"
         )
@@ -193,7 +196,8 @@ class OAuthServiceTest(TransactionTestCase):
                     code="first-code",
                     redirect_uri="https://blog.example/callback",
                 )
-                self.assertEqual(identity.guest.avatar, "")
+                self.assertIsNone(identity.guest.avatar)
+                self.assertEqual(identity.guest.avatar_url, "")
                 self.assertEqual(
                     identity.guest.avatar_source_url, "https://example.com/avatar.png"
                 )
@@ -207,7 +211,8 @@ class OAuthServiceTest(TransactionTestCase):
                     redirect_uri="https://blog.example/callback",
                 )
                 mirrored = identity.guest.avatar
-                self.assertTrue(mirrored.startswith("/media/avatars/"))
+                self.assertIsNotNone(mirrored)
+                self.assertTrue(identity.guest.avatar_url.startswith("/media/mirror/"))
 
                 fail_avatar = True
                 delay_mock.reset_mock()
@@ -215,7 +220,7 @@ class OAuthServiceTest(TransactionTestCase):
                     code="third-code",
                     redirect_uri="https://blog.example/callback",
                 )
-                self.assertEqual(identity.guest.avatar, mirrored)
+                self.assertEqual(identity.guest.avatar_id, mirrored.pk)
                 delay_mock.assert_called_once_with(
                     str(identity.guest_id), "https://example.com/avatar.png"
                 )
@@ -261,7 +266,7 @@ class OAuthServiceTest(TransactionTestCase):
                     redirect_uri="https://blog.example/callback",
                 )
 
-        self.assertEqual(identity.guest.avatar, "")
+        self.assertIsNone(identity.guest.avatar)
         self.assertTrue(any("Rejected OAuth avatar" in entry for entry in logs.output))
         delay_mock.assert_not_called()
 
@@ -302,7 +307,7 @@ class OAuthServiceTest(TransactionTestCase):
                     redirect_uri="https://blog.example/callback",
                 )
 
-        self.assertEqual(identity.guest.avatar, "")
+        self.assertIsNone(identity.guest.avatar)
         self.assertTrue(any("broker unavailable" in entry for entry in logs.output))
         delay_mock.assert_called_once_with(
             str(identity.guest_id), "https://example.com/avatar.png"
@@ -311,7 +316,7 @@ class OAuthServiceTest(TransactionTestCase):
     @override_settings(IMAGE_CDN_ORIGIN="https://img.gsgfs.moe")
     async def test_login_rejects_oversized_managed_prefix_avatar_url(self):
         long_avatar_url = (
-            "https://img.gsgfs.moe/avatars/ab/cd/abcd.webp?sig=" + "a" * 600
+            "https://img.gsgfs.moe/mirror/ab/cd/abcd.webp?sig=" + "a" * 600
         )
 
         async def handler(request):
@@ -320,7 +325,7 @@ class OAuthServiceTest(TransactionTestCase):
                     200,
                     json={"access_token": "access-token", "token_type": "Bearer"},
                 )
-            if request.url.path == "/avatars/ab/cd/abcd.webp":
+            if request.url.path == "/mirror/ab/cd/abcd.webp":
                 return httpx2.Response(404)
             return httpx2.Response(
                 200,
@@ -347,7 +352,7 @@ class OAuthServiceTest(TransactionTestCase):
                 )
 
         guest = await Guest.objects.aget(pk=identity.guest_id)
-        self.assertEqual(guest.avatar, "")
+        self.assertIsNone(guest.avatar_id)
         self.assertEqual(guest.avatar_source_url, long_avatar_url)
         self.assertTrue(any("HTTP 404" in entry for entry in logs.output))
         delay_mock.assert_not_called()
@@ -389,7 +394,7 @@ class OAuthServiceTest(TransactionTestCase):
                 redirect_uri="https://blog.example/callback",
             )
 
-        self.assertTrue(identity.guest.avatar.startswith("/media/avatars/"))
+        self.assertTrue(identity.guest.avatar_url.startswith("/media/mirror/"))
         self.assertEqual(identity.guest.avatar_source_url, long_avatar_url)
 
     async def test_login_enforces_total_timeout_for_avatar_mirroring(self):
@@ -409,9 +414,15 @@ class OAuthServiceTest(TransactionTestCase):
                 },
             )
 
-        async def slow_amirror(url: str) -> str:
+        async def slow_amirror(url: str) -> MirroredImage:
             await asyncio.sleep(0.3)
-            return "/media/avatars/aa/bb/aabb.webp"
+            return await MirroredImage.objects.acreate(
+                checksum="b" * 64,
+                file=f"mirror/bb/bb/{'b' * 64}.webp",
+                width=160,
+                height=160,
+                file_size=100,
+            )
 
         short_timeout_service = AvatarService(
             timeout=0.05,
@@ -435,7 +446,7 @@ class OAuthServiceTest(TransactionTestCase):
                     redirect_uri="https://blog.example/callback",
                 )
 
-        self.assertEqual(identity.guest.avatar, "")
+        self.assertIsNone(identity.guest.avatar)
         self.assertTrue(any("TimeoutError" in entry for entry in logs.output))
         delay_mock.assert_called_once_with(
             str(identity.guest_id), "https://example.com/avatar.png"

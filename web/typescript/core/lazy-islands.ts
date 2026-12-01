@@ -1,5 +1,3 @@
-import { COMPONENTS } from "@/islands";
-
 import { APP_PAGE_EVENT, type PageSwapDetail } from "./navigation";
 
 const ISLAND_SELECTOR = "[data-solid-island]";
@@ -17,7 +15,7 @@ function containsIsland(root: ParentNode): boolean {
 function loadRuntime(): Promise<void> {
   setupPromise ??= import("./bootstrap")
     .then(({ setupIslands }) => {
-      setupIslands(COMPONENTS);
+      setupIslands();
     })
     .catch((error: unknown) => {
       setupPromise = undefined;
@@ -26,32 +24,30 @@ function loadRuntime(): Promise<void> {
   return setupPromise;
 }
 
-// why this wrapper is necessary?
-// even though `bootstrap` & `island` files is dynamic import,
-// but `island` file has been static imported.
-// it will be put into dependency graph.
-// dynamic import just split the bundle, the solid runtime still will enter first screen.
-// this wrapper is makesure every thing is dynamic import.
 export function setupLazyIsland(): void {
   const scan = (root: ParentNode) => {
     if (!containsIsland(root)) {
       return;
     }
 
-    void loadRuntime().catch((error: unknown) => {
-      console.error("Failed to load Solid island runtime:", error);
-    });
+    void loadRuntime()
+      .then(() => {
+        document.removeEventListener(APP_PAGE_EVENT.afterSwap, handleAfterSwap);
+      })
+      .catch((error: unknown) => {
+        console.error("Failed to load Solid island runtime:", error);
+      });
   };
 
   const handleAfterSwap = (event: CustomEvent<PageSwapDetail>) => {
     scan(event.detail.root);
   };
 
+  document.addEventListener(APP_PAGE_EVENT.afterSwap, handleAfterSwap);
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => scan(document), { once: true });
   } else {
     scan(document);
   }
-
-  document.addEventListener(APP_PAGE_EVENT.afterSwap, handleAfterSwap);
 }

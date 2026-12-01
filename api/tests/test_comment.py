@@ -12,18 +12,26 @@ from api.models import (
     OAuthProvider,
     Post,
 )
+from media_service.models import MirroredImage
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
 class TestComment(TestCase):
     def setUp(self) -> None:
-        Post.objects.create(
+        self.post = Post.objects.create(
             title="comment test", content="comment test", slug="comment_test"
+        )
+        self.avatar = MirroredImage.objects.create(
+            checksum="a" * 64,
+            file=f"mirror/aa/aa/{'a' * 64}.webp",
+            width=160,
+            height=160,
+            file_size=512,
         )
         self.guest = Guest.objects.create(
             name="test-user",
             email="test-user@example.com",
-            avatar="https://example.com/avatar.png",
+            avatar=self.avatar,
         )
         provider = OAuthProvider.objects.create(
             provider_key="myself",
@@ -51,7 +59,7 @@ class TestComment(TestCase):
             "provider_key": "myself",
             "user_id": "114514",
             "content": "test comment",
-            "post_id": Post.objects.get(title="comment test").pk,
+            "post_id": self.post.pk,
             "metadata": {
                 "user_agent": "UA",
                 "platform": "Linux",
@@ -88,21 +96,21 @@ class TestComment(TestCase):
         self.assertEqual(response_data["id"], created_comment.pk)
 
     def test_get_all_comment_from_post_performance(self):
-        post = Post.objects.get(title="comment test")
         # Create multiple comments
         for i in range(5):
             Comment.objects.create(
                 content=f"test comment {i}",
-                post=post,
+                post=self.post,
                 guest=self.guest,
             )
 
         # The number of queries should be constant regardless of the number of comments
         with self.assertNumQueries(2):
-            response = self.client.get(f"/api/comment/post/{post.pk}/all")
+            response = self.client.get(f"/api/comment/post/{self.post.pk}/all")
             self.assertEqual(response.status_code, 200)
             response_data = json.loads(response.content)
             self.assertEqual(len(response_data["comments"]), 5)
+            self.assertEqual(response_data["comments"][0]["avatar"], self.avatar.url)
 
     def test_get_all_comment_from_non_existent_post(self):
         response = self.client.get("/api/comment/post/99999/all")

@@ -91,3 +91,5 @@ export function WIP(props: Readonly<Props>) {
     </div>
   );
 }
+
+export default WIP;

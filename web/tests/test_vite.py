@@ -6,12 +6,13 @@ from unittest.mock import patch
 from django.template import Context, Template
 from django.test import SimpleTestCase, override_settings
 
+from web import vite_manifest
 from web.templatetags import vite
 
 
 class ViteTemplateTagTests(SimpleTestCase):
     def tearDown(self):
-        vite._load_manifest.cache_clear()
+        vite_manifest.clear_vite_manifest_cache()
         super().tearDown()
 
     @override_settings(DEBUG=True, VITE_DEV_SERVER_URL="http://localhost:5175")
@@ -31,7 +32,7 @@ class ViteTemplateTagTests(SimpleTestCase):
                     {"web/typescript/index.tsx": {"file": "assets/index-abc123.js"}}
                 )
             )
-            vite._load_manifest.cache_clear()
+            vite_manifest.clear_vite_manifest_cache()
 
             with override_settings(STATIC_ROOT=tmp_dir):
                 rendered = Template(
@@ -53,7 +54,7 @@ class ViteTemplateTagTests(SimpleTestCase):
                     {"web/typescript/index.tsx": {"file": "assets/index-abc123.js"}}
                 )
             )
-            vite._load_manifest.cache_clear()
+            vite_manifest.clear_vite_manifest_cache()
 
             with override_settings(STATIC_ROOT=tmp_dir):
                 rendered = Template(
@@ -68,7 +69,7 @@ class ViteTemplateTagTests(SimpleTestCase):
     @override_settings(DEBUG=False)
     def test_vite_asset_raises_when_manifest_is_missing(self):
         with TemporaryDirectory() as tmp_dir:
-            vite._load_manifest.cache_clear()
+            vite_manifest.clear_vite_manifest_cache()
 
             with override_settings(STATIC_ROOT=tmp_dir):
                 with self.assertRaisesMessage(
@@ -79,7 +80,7 @@ class ViteTemplateTagTests(SimpleTestCase):
                     ).render(Context())
 
     @override_settings(DEBUG=True)
-    @patch.object(vite, "_load_manifest")
+    @patch.object(vite_manifest, "_read_manifest")
     def test_modulepreload_skips_manifest_in_development(self, load_manifest):
         rendered = Template(
             "{% load vite %}{% vite_modulepreload 'entry.ts' %}"
@@ -88,7 +89,7 @@ class ViteTemplateTagTests(SimpleTestCase):
         load_manifest.assert_not_called()
 
     @override_settings(DEBUG=False, STATIC_URL="https://cdn.example.com/static/")
-    @patch.object(vite, "_load_manifest")
+    @patch.object(vite_manifest, "_read_manifest")
     def test_modulepreload_traverses_static_imports_once(self, load_manifest):
         load_manifest.return_value = {
             "entry.ts": {
@@ -115,13 +116,13 @@ class ViteTemplateTagTests(SimpleTestCase):
         )
 
     @override_settings(DEBUG=False)
-    @patch.object(vite, "_load_manifest")
+    @patch.object(vite_manifest, "_read_manifest")
     def test_modulepreload_without_imports(self, load_manifest):
         load_manifest.return_value = {"entry.ts": {"file": "entry.js"}}
         self.assertEqual(vite.vite_modulepreload("entry.ts"), "")
 
     @override_settings(DEBUG=False, STATIC_URL="/static/")
-    @patch.object(vite, "_load_manifest")
+    @patch.object(vite_manifest, "_read_manifest")
     def test_modulepreload_escapes_urls_and_deduplicates_files(self, load_manifest):
         load_manifest.return_value = {
             "entry.ts": {"file": "entry.js", "imports": ["_a", "_alias"]},
@@ -135,7 +136,7 @@ class ViteTemplateTagTests(SimpleTestCase):
         )
 
     @override_settings(DEBUG=False)
-    @patch.object(vite, "_load_manifest", return_value={})
+    @patch.object(vite_manifest, "_read_manifest", return_value={})
     def test_modulepreload_rejects_missing_entry(self, load_manifest):
         with self.assertRaisesMessage(RuntimeError, "missing from manifest.json"):
             vite.vite_modulepreload("entry.ts")

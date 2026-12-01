@@ -16,3 +16,5 @@ export function Comment(props: Readonly<{ id?: unknown }>) {
     </div>
   );
 }
+
+export default Comment;

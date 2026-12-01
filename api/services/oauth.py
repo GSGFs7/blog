@@ -16,6 +16,7 @@ from api.services.avatar import (
     AvatarService,
     AvatarValidationError,
 )
+from media_service.models import MirroredImage
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +215,7 @@ class OAuthService:
         )
         user = await self.fetch_user(token)
 
-        mirrored_avatar: str | None = None
+        mirrored_avatar: MirroredImage | None = None
         schedule_avatar_retry = False
         if user.avatar:
             try:
@@ -277,12 +278,14 @@ class OAuthService:
         user: OAuthUser,
         token: OAuthToken,
         *,
-        mirrored_avatar: str | None = None,
+        mirrored_avatar: MirroredImage | None = None,
         schedule_avatar_retry: bool = False,
     ):
         try:
             with transaction.atomic():
-                identity = OAuthIdentity.objects.select_related("guest").get(
+                identity = OAuthIdentity.objects.select_related(
+                    "guest", "guest__avatar"
+                ).get(
                     provider_id=provider_id,
                     user_id=user.user_id,
                 )
@@ -303,7 +306,7 @@ class OAuthService:
                 guest = Guest.objects.create(
                     name=user.name,
                     email=user.email,
-                    avatar=mirrored_avatar or "",
+                    avatar=mirrored_avatar,
                     avatar_source_url=user.avatar,
                 )
                 identity = OAuthIdentity.objects.create(
@@ -320,7 +323,9 @@ class OAuthService:
                 return identity
         except IntegrityError:
             with transaction.atomic():
-                identity = OAuthIdentity.objects.select_related("guest").get(
+                identity = OAuthIdentity.objects.select_related(
+                    "guest", "guest__avatar"
+                ).get(
                     provider_id=provider_id,
                     user_id=user.user_id,
                 )
@@ -356,7 +361,7 @@ class OAuthService:
         user: OAuthUser,
         token: OAuthToken,
         *,
-        mirrored_avatar: str | None = None,
+        mirrored_avatar: MirroredImage | None = None,
         schedule_avatar_retry: bool = False,
     ) -> None:
         # guest
@@ -367,7 +372,7 @@ class OAuthService:
             if value and getattr(identity.guest, field) != value:
                 setattr(identity.guest, field, value)
                 guest_updated_fields.append(field)
-        if mirrored_avatar and identity.guest.avatar != mirrored_avatar:
+        if mirrored_avatar and identity.guest.avatar_id != mirrored_avatar.pk:
             identity.guest.avatar = mirrored_avatar
             guest_updated_fields.append("avatar")
         if user.avatar and identity.guest.avatar_source_url != user.avatar:

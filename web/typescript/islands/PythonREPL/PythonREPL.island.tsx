@@ -110,3 +110,5 @@ export function PythonREPL(_props: Readonly<PythonREPLProps>) {
     ></div>
   );
 }
+
+export default PythonREPL;

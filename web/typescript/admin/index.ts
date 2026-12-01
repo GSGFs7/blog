@@ -1,10 +1,5 @@
 import { render } from "@solidjs/web";
 
-import { COMPONENTS } from "@/islands";
-
-const { setupIslands } = await import("@/core/bootstrap");
-setupIslands(COMPONENTS);
-
 (async function adminMount() {
   const textareaForMarkdownEditor = document.querySelector(
     '.solid-markdown-editor[data-editor-target="content"]',

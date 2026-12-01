@@ -2,13 +2,13 @@ import { createMemo, createSignal, onSettled, Show } from "solid-js";
 
 import { fileTitle, formatTime, musicSource } from "./format";
 import { coverBackground, extractMusicMetadata } from "./metadata";
-import { ensureMusicDock } from "./MusicDock.island";
+import { ensureMusicDock } from "./MusicDock";
 import { player } from "./player";
 import type { MusicMetadata } from "./types";
 
 import "./music.css";
 
-export default function MusicTrack(props: { src?: unknown }) {
+export function MusicTrack(props: { src?: unknown }) {
   let sampledCover: string | undefined;
   const [metadata, setMetadata] = createSignal<MusicMetadata>({ src: "" });
   const [invalid, setInvalid] = createSignal(false);
@@ -164,3 +164,5 @@ export default function MusicTrack(props: { src?: unknown }) {
     </div>
   );
 }
+
+export default MusicTrack;

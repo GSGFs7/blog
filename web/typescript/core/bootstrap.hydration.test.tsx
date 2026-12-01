@@ -14,18 +14,28 @@ const solidWeb = vi.hoisted(() => {
   };
 });
 
+const loadIsland = vi.hoisted(() => vi.fn<(url: string) => Promise<() => null>>());
+
+vi.mock("./island-loader", () => ({ loadIsland }));
+
 vi.mock("@solidjs/web", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@solidjs/web")>()),
   hydrate: solidWeb.hydrate,
   render: solidWeb.render,
 }));
 
-let loadComponent = async () => () => null;
+setupIslands();
 
-setupIslands({ Example: () => loadComponent() });
+function showIsland(html: string, url = "/example.js") {
+  document.body.innerHTML = html;
+  const registry = document.createElement("template");
+  registry.id = "app-island-registry";
+  registry.dataset.modules = JSON.stringify({ Example: url });
+  document.body.append(registry);
+}
 
 beforeEach(() => {
-  loadComponent = async () => () => null;
+  loadIsland.mockReset().mockResolvedValue(() => null);
   solidWeb.dispose.mockClear();
   solidWeb.hydrate.mockReset().mockReturnValue(solidWeb.dispose);
   solidWeb.render.mockReset().mockReturnValue(solidWeb.dispose);
@@ -39,11 +49,11 @@ afterEach(() => {
 });
 
 test("uses hydration for server-rendered islands", async () => {
-  document.body.innerHTML = `
+  showIsland(`
     <div data-solid-island="Example" data-solid-ssr data-props='{"initial":1024}'>
       <p>server markup</p>
     </div>
-  `;
+  `);
 
   const island = document.querySelector<HTMLElement>("[data-solid-island]");
   expect(island).not.toBeNull();
@@ -63,11 +73,11 @@ test("falls back to client rendering when hydration fails", async () => {
   solidWeb.hydrate.mockImplementationOnce(() => {
     throw new Error("hydration failed");
   });
-  document.body.innerHTML = `
+  showIsland(`
     <div data-solid-island="Example" data-solid-ssr>
       <p>server markup</p>
     </div>
-  `;
+  `);
 
   const island = document.querySelector<HTMLElement>("[data-solid-island]");
   expect(island).not.toBeNull();
@@ -84,25 +94,28 @@ test("falls back to client rendering when hydration fails", async () => {
 });
 
 test("cleans up and mounts islands through the page lifecycle", async () => {
-  document.body.innerHTML = '<div data-solid-island="Example"></div>';
+  showIsland('<div data-solid-island="Example"></div>');
   bootstrap();
   await vi.waitFor(() => expect(solidWeb.render).toHaveBeenCalledOnce());
 
   runPageSwap(() => {
-    document.body.innerHTML = '<div data-solid-island="Example"></div>';
+    showIsland('<div data-solid-island="Example"></div>', "/next-example.js");
   });
 
   expect(solidWeb.dispose).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(solidWeb.render).toHaveBeenCalledTimes(2));
+  expect(loadIsland.mock.calls).toEqual([["/example.js"], ["/next-example.js"]]);
 });
 
 test("does not mount an island whose page was replaced during component loading", async () => {
   let resolveComponent: ((component: () => null) => void) | undefined;
-  loadComponent = () =>
-    new Promise((resolve) => {
-      resolveComponent = resolve;
-    });
-  document.body.innerHTML = '<div data-solid-island="Example"></div>';
+  loadIsland.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveComponent = resolve;
+      }),
+  );
+  showIsland('<div data-solid-island="Example"></div>');
 
   bootstrap();
   emitPageEvent(document, APP_PAGE_EVENT.beforeSwap, {
@@ -116,4 +129,17 @@ test("does not mount an island whose page was replaced during component loading"
   await vi.waitFor(() => expect(resolveComponent).toBeDefined());
   expect(solidWeb.hydrate).not.toHaveBeenCalled();
   expect(solidWeb.render).not.toHaveBeenCalled();
+});
+
+test("ignores a malformed island registry without throwing", () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  document.body.innerHTML =
+    '<div data-solid-island="Example"></div>' +
+    '<template id="app-island-registry" data-modules="{invalid"></template>';
+
+  expect(() => bootstrap()).not.toThrow();
+  expect(error).toHaveBeenCalledWith("Failed to parse island registry:", expect.any(SyntaxError));
+  expect(warning).toHaveBeenCalledWith("Solid component 'Example' not found in registry.");
+  expect(loadIsland).not.toHaveBeenCalled();
 });

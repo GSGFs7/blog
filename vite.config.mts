@@ -1,5 +1,6 @@
+import { globSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 
 import solidPlugin from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
@@ -67,6 +68,74 @@ const cssSource = (): Plugin => ({
   },
 });
 
+export function islandLoaders(): Plugin {
+  const suffix = ".island.tsx";
+  const loaderUrl = /^\/@islands\/([A-Za-z][A-Za-z0-9]*)\.js$/;
+  const virtualPrefix = "\0island-loader:";
+
+  let root: string;
+  let isServe = false;
+  let sources = new Map<string, string>();
+
+  const scanSources = () => {
+    const discovered = new Map<string, string>();
+    for (const file of globSync(`web/typescript/islands/**/*${suffix}`, { cwd: root }).sort()) {
+      const name = basename(file, suffix);
+      if (!loaderUrl.test(`/@islands/${name}.js`) || discovered.has(name)) {
+        throw new Error(`Invalid or duplicate island name: ${file}`);
+      }
+      discovered.set(name, file);
+    }
+    return discovered;
+  };
+
+  return {
+    name: "island-loaders",
+    configResolved(config) {
+      root = config.root;
+      isServe = config.command === "serve";
+      sources = scanSources();
+    },
+    buildStart() {
+      if (this.environment.config.command !== "build") {
+        return;
+      }
+
+      sources = scanSources();
+      for (const name of sources.keys()) {
+        this.emitFile({
+          type: "chunk",
+          id: virtualPrefix + name,
+          name: `island-${name}`,
+          preserveSignature: "strict",
+        });
+      }
+    },
+    resolveId(id) {
+      const name = loaderUrl.exec(id)?.[1];
+      if (name) {
+        if (isServe) {
+          sources = scanSources();
+        }
+        if (sources.has(name)) {
+          return virtualPrefix + name;
+        }
+      }
+      if (id.startsWith(virtualPrefix)) {
+        return id;
+      }
+    },
+    load(id) {
+      if (id.startsWith(virtualPrefix)) {
+        const file = sources.get(id.slice(virtualPrefix.length));
+        if (file) {
+          return `export const load = () => import(${JSON.stringify(resolve(root, file))}).then(module => module.default);`;
+        }
+      }
+    },
+  };
+}
+
 function getPort(value: string | undefined, defaultPort: number): number {
   const port = value ? Number(value) : defaultPort;
 
@@ -99,6 +168,7 @@ export default defineConfig(({ command, isSsrBuild, mode }) => {
   return {
     base: command === "build" ? "./" : "/",
     plugins: [
+      !isSsrBuild && islandLoaders(),
       !isSsrBuild && tailwindcss(),
       solidPlugin({
         ssr: true,

@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
-import MusicDock from "./MusicDock.island";
+import MusicDock from "./MusicDock";
 import { player } from "./player";
 
 const cover =

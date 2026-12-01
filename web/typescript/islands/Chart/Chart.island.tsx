@@ -174,3 +174,5 @@ export function ECharts(props: Readonly<Props>) {
     </section>
   );
 }
+
+export default ECharts;

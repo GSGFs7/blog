@@ -75,18 +75,16 @@ test("does not modify links inside solid islands", async () => {
   expect(document.querySelector("#island-link")).not.toHaveAttribute("rel");
 });
 
-test("mounts links added after a page swap", async () => {
+test("mounts links synchronously after a page swap", () => {
   teardown = setupBehaviors();
 
   runPageSwap(() => {
     setArticle('<a id="first" href="https://outside.invalid/first">first</a>');
   });
-  await waitForBehaviorMount();
   expect(document.querySelector("#first")).toHaveAttribute("target", "_blank");
 
   runPageSwap(() => {
     setArticle('<a id="second" href="https://outside.invalid/second">second</a>');
   });
-  await waitForBehaviorMount();
   expect(document.querySelector("#second")).toHaveAttribute("target", "_blank");
 });

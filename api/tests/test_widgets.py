@@ -3,12 +3,12 @@ from tempfile import TemporaryDirectory
 from django.test import SimpleTestCase, override_settings
 
 from api.widgets import MarkdownEditorWidget
-from web.templatetags import vite
+from web.vite_manifest import clear_vite_manifest_cache
 
 
 class MarkdownEditorWidgetTests(SimpleTestCase):
     def tearDown(self):
-        vite._load_manifest.cache_clear()
+        clear_vite_manifest_cache()
         super().tearDown()
 
     @override_settings(DEBUG=False)

@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 )
 async def get_comment(request, comment_id: int):
     try:
-        return await Comment.objects.select_related("guest").aget(pk=comment_id)
+        return await Comment.objects.select_related("guest", "guest__avatar").aget(
+            pk=comment_id
+        )
     except Comment.DoesNotExist:
         return Status(404, {"message": "Not found"})
     except Exception as e:
@@ -70,9 +72,9 @@ async def get_all_comment_from_post(request, post_id: int):
 
         comments = [
             post_comment
-            async for post_comment in Comment.objects.select_related("guest").filter(
-                post_id=post_id
-            )
+            async for post_comment in Comment.objects.select_related(
+                "guest", "guest__avatar"
+            ).filter(post_id=post_id)
         ]
         return Status(200, {"comments": comments})
     except Exception as e:

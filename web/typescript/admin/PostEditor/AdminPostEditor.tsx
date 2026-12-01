@@ -1,6 +1,11 @@
 import { createEffect, createSignal, onSettled } from "solid-js";
 
+import type { IslandModuleUrls } from "@/types";
+
 const { bootstrap, cleanup } = await import("@/core/bootstrap");
+
+type MarkdownPreview = { html: string; island_modules: IslandModuleUrls };
+const emptyPreview: MarkdownPreview = { html: "", island_modules: {} };
 
 export function AdminPostEditor(props: Readonly<{ textarea: HTMLTextAreaElement }>) {
   let previewContainerRef: HTMLDivElement | undefined;
@@ -11,7 +16,7 @@ export function AdminPostEditor(props: Readonly<{ textarea: HTMLTextAreaElement 
 
   const [source, setSource] = createSignal(props.textarea.value);
   const [debouncedSource, setDebouncedSource] = createSignal(props.textarea.value);
-  const [previewHtml, setPreviewHtml] = createSignal("");
+  const [preview, setPreview] = createSignal(emptyPreview);
   const [isDark, setIsDark] = createSignal(true);
 
   // debounc 300ms
@@ -27,12 +32,12 @@ export function AdminPostEditor(props: Readonly<{ textarea: HTMLTextAreaElement 
   createEffect(
     () => debouncedSource(),
     (markdownRaw) => {
+      const requestId = ++renderRequestId;
       if (!markdownRaw) {
-        setPreviewHtml("");
+        setPreview(emptyPreview);
         return;
       }
 
-      const requestId = ++renderRequestId;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10_000);
 
@@ -49,10 +54,10 @@ export function AdminPostEditor(props: Readonly<{ textarea: HTMLTextAreaElement 
             throw new Error(`Markdown render failed: ${res.status}`);
           }
 
-          const data = (await res.json()) as { html: string };
+          const data = (await res.json()) as MarkdownPreview;
           // avoid covered by old data
           if (requestId === renderRequestId) {
-            setPreviewHtml(data.html);
+            setPreview(data);
           }
         } catch (e) {
           if (e instanceof DOMException && e.name === "AbortError") {
@@ -81,8 +86,8 @@ export function AdminPostEditor(props: Readonly<{ textarea: HTMLTextAreaElement 
 
   // prevent css pollution, use shadow DOM
   createEffect(
-    () => ({ dark: isDark(), html: previewHtml() }),
-    ({ dark, html }) => {
+    () => ({ dark: isDark(), preview: preview() }),
+    ({ dark, preview }) => {
       if (!previewContainerRef) {
         return;
       }
@@ -109,10 +114,10 @@ export function AdminPostEditor(props: Readonly<{ textarea: HTMLTextAreaElement 
       container.className = dark ? "dark" : "";
       container.innerHTML = `
         <div class="markdown-body is-decorated">
-          ${html}
+          ${preview.html}
         </div>
       `;
-      bootstrap(container);
+      bootstrap(container, preview.island_modules);
       return () => cleanup(container);
     },
   );

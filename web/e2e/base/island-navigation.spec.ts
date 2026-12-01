@@ -1,5 +1,32 @@
 import { expect, test } from "@playwright/test";
 
+test("loads the destination registry when navigating from a page without islands", async ({
+  page,
+}) => {
+  await page.goto("/about");
+  const registry = page.locator("template#app-island-registry");
+  await expect(registry).toHaveCount(0);
+
+  await page.evaluate(() => {
+    document.addEventListener(
+      "app:after-swap",
+      () => {
+        document.documentElement.dataset.registryTestSwapped = "true";
+      },
+      { once: true },
+    );
+  });
+
+  const loader = page.waitForResponse((response) =>
+    /\/(?:@islands\/WIP|island-WIP-[^/]+)\.js$/.test(new URL(response.url()).pathname),
+  );
+  await page.locator(".site-navbar__links").getByRole("link", { name: "Entertainment" }).click();
+  await expect(page.getByText("施工中")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-registry-test-swapped", "true");
+  expect((await loader).ok()).toBe(true);
+  expect(Object.keys(JSON.parse((await registry.getAttribute("data-modules"))!))).toEqual(["WIP"]);
+});
+
 test("cleans up and remounts Counter after history navigation", async ({ page }) => {
   const pageErrors: Error[] = [];
   page.on("pageerror", (error) => pageErrors.push(error));

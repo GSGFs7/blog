@@ -1,28 +1,25 @@
 import asyncio
 import logging
 import os
-import warnings
 from dataclasses import dataclass
 from io import BytesIO
 from typing import IO
 
 from asgiref.sync import sync_to_async
-from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files import File
 from django.db import models, transaction
-from PIL import ExifTags, ImageOps
 from PIL import Image as PILImage
+from PIL import ImageOps
 
 from core.hash import calculate_blake3_hash
 from media_service.constants import (
-    IMAGE_ALLOWED_FORMAT,
     RESPONSIVE_IMAGE_WIDTHS,
-    allowed_pil_formats,
 )
 from media_service.exiftool import AsyncExifTool, SyncExifTool
+from media_service.inspection import ImageInspection, ainspect_image, inspect_image
 
 from .base import BaseModel
 
@@ -195,26 +192,6 @@ class ImageVariant(BaseModel):
         ]
 
 
-@dataclass(frozen=True, slots=True)
-class ImageInspection:
-    image_format: str
-    mime_type: str
-    width: int
-    height: int
-    orientation: int
-    frame_count: int
-
-    @property
-    def is_animated(self) -> bool:
-        return self.frame_count > 1
-
-    @property
-    def normalized_size(self) -> tuple[int, int]:
-        if self.orientation in {5, 6, 7, 8}:
-            return self.height, self.width
-        return self.width, self.height
-
-
 # Create your models here.
 class Image(BaseModel):
     """logical image file"""
@@ -277,7 +254,7 @@ class Image(BaseModel):
 
         # 0. extract basic info and verify file integrity
         try:
-            inspection = cls._inspect_image(content)
+            inspection = inspect_image(content)
         except ValidationError:
             raise
         except Exception as exc:
@@ -317,7 +294,7 @@ class Image(BaseModel):
         checksum = cls._calculate_file_checksum(cleaned_io)
 
         # 3. write to db
-        final_inspection = cls._inspect_image(cleaned_io)
+        final_inspection = inspect_image(cleaned_io)
         res_meta = ImageResource.ImageResourceMeta(
             final_inspection.width,
             final_inspection.height,
@@ -347,7 +324,7 @@ class Image(BaseModel):
     ) -> tuple["Image", ImageResource, bool]:
         # 0. verify
         try:
-            inspection = await cls._ainspect_image(content)
+            inspection = await ainspect_image(content)
         except ValidationError:
             raise
         except Exception as exc:
@@ -387,7 +364,7 @@ class Image(BaseModel):
         checksum = await cls._acalculate_file_checksum(cleaned_io)
 
         # 3. write to db
-        final_inspection = await cls._ainspect_image(cleaned_io)
+        final_inspection = await ainspect_image(cleaned_io)
         res_meta = ImageResource.ImageResourceMeta(
             final_inspection.width,
             final_inspection.height,
@@ -406,95 +383,6 @@ class Image(BaseModel):
         )
 
     # --- verify & normalize ---
-
-    @staticmethod
-    def _validate_frame_size(size: tuple[int, int]) -> int:
-        width, height = size
-        if width <= 0 or height <= 0:
-            raise ValidationError("Invalid image dimensions")
-
-        if max(width, height) > settings.MAX_IMAGE_SIDE:
-            raise ValidationError("Image dimensions exceed the limit")
-
-        pixels = width * height
-        if pixels > settings.MAX_FRAME_PIXELS:
-            raise ValidationError("Image frame exceeds the pixel limit")
-
-        return pixels
-
-    @classmethod
-    def _inspect_frames(cls, source: PILImage.Image) -> int:
-        frame_count = 0
-        total_pixels = 0
-
-        while True:
-            try:
-                source.seek(frame_count)
-            except EOFError:
-                break
-
-            total_pixels += cls._validate_frame_size(source.size)
-            if total_pixels > settings.MAX_TOTAL_PIXELS:
-                raise ValidationError("Image exceeds the total pixel limit")
-
-            frame_count += 1
-            if frame_count > settings.MAX_IMAGE_FRAMES:
-                raise ValidationError("Image has too many frames")
-
-        return frame_count
-
-    @classmethod
-    def _inspect_image(cls, content: IO[bytes]) -> ImageInspection:
-        content.seek(0)
-
-        try:
-            with warnings.catch_warnings(record=False):
-                # catch PIL's decode bomb warning
-                warnings.simplefilter("error", PILImage.DecompressionBombWarning)
-
-                with PILImage.open(content, formats=allowed_pil_formats()) as source:
-                    image_format = source.format
-                    mime_type = PILImage.MIME.get(image_format)
-                    if image_format is None or mime_type not in IMAGE_ALLOWED_FORMAT:
-                        raise ValidationError("Not allowed image types")
-
-                    width, height = source.size
-                    cls._validate_frame_size((width, height))
-
-                    orientation = source.getexif().get(ExifTags.Base.Orientation, 1)
-                    if not isinstance(orientation, int) or orientation not in range(
-                        1, 9
-                    ):
-                        orientation = 1
-
-                    frame_count = cls._inspect_frames(source)
-
-                    inspection = ImageInspection(
-                        image_format=image_format,
-                        mime_type=mime_type,
-                        width=width,
-                        height=height,
-                        orientation=orientation,
-                        frame_count=frame_count,
-                    )
-
-                # verify
-                content.seek(0)
-                with PILImage.open(content) as source:
-                    source.verify()
-
-            return inspection
-        except (
-            PILImage.DecompressionBombWarning,
-            PILImage.DecompressionBombError,
-        ) as exc:
-            raise ValidationError("Image exceeds the safe decoding limit") from exc
-        finally:
-            content.seek(0)
-
-    @classmethod
-    async def _ainspect_image(cls, content: IO[bytes]) -> ImageInspection:
-        return await asyncio.to_thread(cls._inspect_image, content)
 
     # REFAC: tooooooo many indent
     @staticmethod

@@ -206,9 +206,9 @@ async def oauth_me(
         return Status(401, {"message": "Not authenticated"})
 
     try:
-        identity = await OAuthIdentity.objects.select_related("guest", "provider").aget(
-            pk=identity_id
-        )
+        identity = await OAuthIdentity.objects.select_related(
+            "guest", "guest__avatar", "provider"
+        ).aget(pk=identity_id)
     except OAuthIdentity.DoesNotExist:
         await request.session.apop(OAUTH_IDENTITY_SESSION_KEY, None)
         return Status(401, {"message": "Not authenticated"})
@@ -220,7 +220,7 @@ async def oauth_me(
         "user_id": identity.user_id,
         "name": identity.guest.name,
         "email": identity.guest.email,
-        "avatar": identity.guest.avatar,
+        "avatar": identity.guest.avatar_url,
     }
 
 

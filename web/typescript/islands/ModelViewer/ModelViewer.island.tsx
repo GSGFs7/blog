@@ -32,7 +32,7 @@ function modelSource(value: unknown): string {
   }
 }
 
-export default function ModelViewer(props: Readonly<Props>) {
+export function ModelViewer(props: Readonly<Props>) {
   let container: HTMLDivElement;
   let observer: IntersectionObserver | undefined;
   let viewer: ModelViewerElement | undefined;
@@ -177,3 +177,5 @@ export default function ModelViewer(props: Readonly<Props>) {
     </div>
   );
 }
+
+export default ModelViewer;

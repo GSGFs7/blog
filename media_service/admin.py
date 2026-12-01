@@ -9,7 +9,8 @@ from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 
 from media_service.constants import IMAGE_ALLOWED_FORMAT
-from media_service.models import Image, ImageResource
+from media_service.inspection import inspect_image
+from media_service.models import Image, ImageResource, MirroredImage
 from media_service.tasks import process_image, process_responsive_variants
 
 
@@ -55,7 +56,7 @@ class ImageAdminForm(forms.ModelForm):
             )
 
         try:
-            Image._inspect_image(file)
+            inspect_image(file)
         except ValidationError:
             raise
         except Exception as exc:
@@ -375,4 +376,48 @@ class ImageAdmin(admin.ModelAdmin):
         return f"{obj.resource.height} px"
 
 
+class MirroredImageAdmin(admin.ModelAdmin):
+    list_display = [
+        "checksum_short",
+        "width",
+        "height",
+        "file_size",
+        "is_animated",
+        "created_at",
+    ]
+    list_filter = ["is_animated"]
+    search_fields = ["checksum"]
+    readonly_fields = [
+        "preview",
+        "checksum",
+        "file",
+        "url_display",
+        "width",
+        "height",
+        "file_size",
+        "is_animated",
+        "created_at",
+        "updated_at",
+    ]
+
+    @admin.display(description="checksum")
+    def checksum_short(self, obj: MirroredImage) -> str:
+        return obj.checksum[:12]
+
+    @admin.display(description="URL")
+    def url_display(self, obj: MirroredImage) -> str:
+        return obj.url or "-"
+
+    @admin.display(description="preview")
+    def preview(self, obj: MirroredImage):
+        if not obj.url:
+            return "-"
+        return format_html(
+            '<img src="{}" '
+            'style="max-width: 320px; max-height: 240px; border-radius: 4px;" />',
+            obj.url,
+        )
+
+
 admin.site.register(Image, ImageAdmin)
+admin.site.register(MirroredImage, MirroredImageAdmin)
