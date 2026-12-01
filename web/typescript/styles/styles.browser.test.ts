@@ -118,6 +118,7 @@ test("zoomed image inside a spoiler escapes overflow clipping and article backdr
   expect(getComputedStyle(spoiler).overflow).toBe("hidden");
 
   teardown = setupBehaviors();
+  await expect.poll(() => image.classList.contains("is-zoomable")).toBe(true);
   image.click();
 
   const clone = document.querySelector<HTMLImageElement>("img.zoom-image")!;
@@ -162,6 +163,7 @@ test("zoom clone stays aligned with the image while scrolling during close", asy
   }
 
   teardown = setupBehaviors();
+  await expect.poll(() => image.classList.contains("is-zoomable")).toBe(true);
   image.click();
 
   const clone = document.querySelector<HTMLImageElement>("img.zoom-image")!;
