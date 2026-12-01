@@ -46,4 +46,8 @@ export const behaviorRegistry = [
     selector: ".markdown-body [data-note]",
     load: articleBehavior("createAnnotationBehavior"),
   },
+  {
+    selector: "[data-click-swap]",
+    load: async () => (await import("./implementations/click-swap")).createClickSwapBehavior,
+  },
 ] satisfies readonly BehaviorDefinition[];
