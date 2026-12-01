@@ -9,6 +9,7 @@ from accounts.services.login_flow import PREAUTH_SESSION_KEY
 from api.models import Guest, OAuthIdentity, OAuthProvider
 from api.routers.auth import OAUTH_FLOW_SESSION_KEY
 from api.services.oauth_session import OAUTH_IDENTITY_SESSION_KEY
+from media_service.models import MirroredImage
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -24,10 +25,17 @@ class OAuthEndpointTest(TransactionTestCase):
             userinfo_url="https://oauth.example/user",
             scope="openid profile email",
         )
+        self.avatar = MirroredImage.objects.create(
+            checksum="a" * 64,
+            file=f"mirror/aa/aa/{'a' * 64}.webp",
+            width=160,
+            height=160,
+            file_size=1234,
+        )
         self.guest = Guest.objects.create(
             name="Test User",
             email="user@example.com",
-            avatar="https://example.com/avatar.png",
+            avatar=self.avatar,
         )
         self.identity = OAuthIdentity.objects.create(
             guest=self.guest,
@@ -135,7 +143,7 @@ class OAuthEndpointTest(TransactionTestCase):
                 "user_id": "provider-user-id",
                 "name": "Test User",
                 "email": "user@example.com",
-                "avatar": "https://example.com/avatar.png",
+                "avatar": self.avatar.url,
             },
         )
 

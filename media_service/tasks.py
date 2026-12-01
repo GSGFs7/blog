@@ -12,7 +12,8 @@ from PIL import Image as PILImage
 from PIL import ImageFilter
 
 from media_service.constants import RESPONSIVE_IMAGE_WIDTHS, allowed_pil_formats
-from media_service.models import Image, ImageResource, ImageVariant
+from media_service.inspection import inspect_image
+from media_service.models import ImageResource, ImageVariant
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ IMAGE_SAFETY_ERRORS = (
 @contextmanager
 def open_checked_image(resource: ImageResource):
     with resource.file.open("rb") as source:
-        Image._inspect_image(source)
+        inspect_image(source)
         source.seek(0)
 
         with warnings.catch_warnings(record=False):

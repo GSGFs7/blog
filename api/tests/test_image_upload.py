@@ -64,7 +64,7 @@ class ImageUploadTest(BaseImageUploadTest):
         self.guest = Guest.objects.create(
             name="tester",
             email="tester@gsgfs.moe",
-            avatar="https://img.gsgfs.moe/img/f56806663519c6680691407d0d8fa7ed.png",
+            avatar_source_url="https://img.gsgfs.moe/img/f56806663519c6680691407d0d8fa7ed.png",
         )
 
     @staticmethod
@@ -110,7 +110,7 @@ class ImageDeduplicationTest(BaseImageUploadTest):
         self.guest = Guest.objects.create(
             name="tester",
             email="tester2@example.com",
-            avatar="https://img.gsgfs.moe/img/f56806663519c6680691407d0d8fa7ed.png",
+            avatar_source_url="https://img.gsgfs.moe/img/f56806663519c6680691407d0d8fa7ed.png",
         )
 
     @staticmethod
@@ -180,7 +180,7 @@ class WebImageUploadTest(BaseImageUploadTest):
         self.guest = Guest.objects.create(
             name="tester",
             email="tester3@example.com",
-            avatar="https://img.gsgfs.moe/img/f56806663519c6680691407d0d8fa7ed.png",
+            avatar_source_url="https://img.gsgfs.moe/img/f56806663519c6680691407d0d8fa7ed.png",
         )
         # NOTE: it a PNG file actually
         self.image_src = (

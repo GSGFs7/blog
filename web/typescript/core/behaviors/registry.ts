@@ -5,10 +5,15 @@ import { createCodeExpanderBehavior } from "./implementations/code-expander";
 import { createImagePlaceholderBehavior } from "./implementations/image-placeholder";
 import { createItalicEmojiBehavior } from "./implementations/italic-emoji";
 import { createMobileDecorationBehavior } from "./implementations/mobile-decoration";
+import { createNavbarAvatarBehavior } from "./implementations/navbar-avatar";
 import { createZoomBehavior } from "./implementations/zoom";
 import type { BehaviorDefinition } from "./types";
 
 export const behaviorRegistry = [
+  {
+    selector: ".site-navbar__avatar-link",
+    inline: createNavbarAvatarBehavior,
+  },
   {
     selector: "[data-blog-header]",
     inline: createBlogHeaderBehavior,

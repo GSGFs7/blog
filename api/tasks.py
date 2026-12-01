@@ -130,26 +130,26 @@ def sync_guest_avatar_task(guest_id: str, source_url: str) -> str | None:
     except Guest.DoesNotExist:
         return None
 
-    expected_avatar = guest.avatar
+    expected_avatar_id = guest.avatar_id
     expected_source_url = guest.avatar_source_url
     if expected_source_url and expected_source_url != source_url:
         return None
 
     try:
-        mirrored_url = AvatarService().mirror(source_url)
+        mirrored = AvatarService().mirror(source_url)
     except AvatarValidationError as exc:
         logger.warning("Skipping invalid avatar for guest %s: %s", guest_id, exc)
         return None
 
     updated = Guest.objects.filter(
         pk=guest_id,
-        avatar=expected_avatar,
+        avatar_id=expected_avatar_id,
         avatar_source_url=expected_source_url,
     ).update(
-        avatar=mirrored_url,
+        avatar=mirrored,
         avatar_source_url=source_url,
         updated_at=timezone.now(),
     )
     if not updated:
         return None
-    return mirrored_url
+    return mirrored.url

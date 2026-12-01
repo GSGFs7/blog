@@ -17,7 +17,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--force",
             action="store_true",
-            help="Re-sync even if Guest.avatar already uses managed storage.",
+            help="Re-sync even if Guest.avatar already references a mirrored image.",
         )
         parser.add_argument(
             "--limit",
@@ -34,7 +34,7 @@ class Command(BaseCommand):
             raise CommandError("--limit must be non-negative")
 
         service = AvatarService()
-        queryset = Guest.objects.order_by("created_at", "pk")
+        queryset = Guest.objects.select_related("avatar").order_by("created_at", "pk")
 
         attempted = 0
         synced = 0
@@ -45,14 +45,12 @@ class Command(BaseCommand):
             if limit > 0 and attempted >= limit:
                 break
 
-            already_managed = service.is_managed_url(guest.avatar)
+            already_managed = guest.avatar_id is not None
             if already_managed and not force:
                 skipped += 1
                 continue
 
-            source_url = guest.avatar_source_url or (
-                "" if already_managed else guest.avatar
-            )
+            source_url = guest.avatar_source_url
             if not source_url:
                 skipped += 1
                 continue
@@ -63,10 +61,10 @@ class Command(BaseCommand):
                 synced += 1
                 continue
 
-            expected_avatar = guest.avatar
+            expected_avatar_id = guest.avatar_id
             expected_source_url = guest.avatar_source_url
             try:
-                mirrored_url = service.mirror(source_url)
+                mirrored = service.mirror(source_url)
             except AvatarTransferError as exc:
                 failed += 1
                 self.stderr.write(
@@ -76,10 +74,10 @@ class Command(BaseCommand):
 
             updated = Guest.objects.filter(
                 pk=guest.pk,
-                avatar=expected_avatar,
+                avatar_id=expected_avatar_id,
                 avatar_source_url=expected_source_url,
             ).update(
-                avatar=mirrored_url,
+                avatar=mirrored,
                 avatar_source_url=source_url,
                 updated_at=timezone.now(),
             )
@@ -90,7 +88,7 @@ class Command(BaseCommand):
             synced += 1
             self.stdout.write(
                 self.style.SUCCESS(
-                    f"Synced {guest.pk} ({guest.name}) -> {mirrored_url}"
+                    f"Synced {guest.pk} ({guest.name}) -> {mirrored.url}"
                 )
             )
 

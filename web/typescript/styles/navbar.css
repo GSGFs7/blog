@@ -139,6 +139,7 @@ html[data-navigation-loading] .site-navbar__brand-loader {
   width: 2.5rem;
   height: 2.5rem;
   border-radius: 9999px;
+  object-fit: cover;
 }
 
 .site-navbar__menu-button,

@@ -25,7 +25,7 @@ class CommentSchema(Schema):
 
     @staticmethod
     def resolve_avatar(obj):
-        return obj.guest.avatar
+        return obj.guest.avatar_url
 
 
 class CommentPaginationResponse(Schema):

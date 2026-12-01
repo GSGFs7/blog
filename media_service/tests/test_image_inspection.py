@@ -6,6 +6,7 @@ from django.test import SimpleTestCase, override_settings
 from PIL import ExifTags, UnidentifiedImageError
 from PIL import Image as PILImage
 
+from media_service.inspection import inspect_image
 from media_service.models import Image
 
 
@@ -47,7 +48,7 @@ class ImageInspectionTest(SimpleTestCase):
             with self.subTest(orirntation=orientation):
                 content = self.build_jpeg(orientation)
 
-                inspection = Image._inspect_image(content)
+                inspection = inspect_image(content)
 
                 self.assertEqual(inspection.image_format, "JPEG")
                 self.assertEqual(inspection.mime_type, "image/jpeg")
@@ -64,7 +65,7 @@ class ImageInspectionTest(SimpleTestCase):
     def test_default_to_orientation_one(self):
         content = self.build_jpeg()
 
-        inspection = Image._inspect_image(content)
+        inspection = inspect_image(content)
 
         self.assertEqual(inspection.orientation, 1)
         self.assertEqual(inspection.normalized_size, (8, 4))
@@ -72,7 +73,7 @@ class ImageInspectionTest(SimpleTestCase):
     def test_detects_animated_image(self):
         content = self.build_animated_gif()
 
-        inspection = Image._inspect_image(content)
+        inspection = inspect_image(content)
 
         self.assertEqual(inspection.image_format, "GIF")
         self.assertEqual(inspection.mime_type, "image/gif")
@@ -87,14 +88,14 @@ class ImageInspectionTest(SimpleTestCase):
         content.seek(0)
 
         with self.assertRaises(UnidentifiedImageError):
-            Image._inspect_image(content)
+            inspect_image(content)
 
         self.assertEqual(content.tell(), 0)
 
     def test_accepts_animation_at_frame_limit(self):
         content = self.build_animated_gif(frame_count=500)
 
-        inspection = Image._inspect_image(content)
+        inspection = inspect_image(content)
 
         self.assertEqual(inspection.frame_count, 500)
         self.assertEqual(content.tell(), 0)
@@ -103,7 +104,7 @@ class ImageInspectionTest(SimpleTestCase):
         content = self.build_animated_gif(frame_count=501)
 
         with self.assertRaisesMessage(ValidationError, "Image has too many frames"):
-            Image._inspect_image(content)
+            inspect_image(content)
 
         self.assertEqual(content.tell(), 0)
 
@@ -111,7 +112,7 @@ class ImageInspectionTest(SimpleTestCase):
         content = BytesIO(b"this not a image")
 
         with self.assertRaises(UnidentifiedImageError):
-            Image._inspect_image(content)
+            inspect_image(content)
 
         self.assertEqual(content.tell(), 0)
 
@@ -123,7 +124,7 @@ class ImageInspectionTest(SimpleTestCase):
             ValidationError,
             "Image frame exceeds the pixel limit",
         ):
-            Image._inspect_image(content)
+            inspect_image(content)
 
         self.assertEqual(content.tell(), 0)
 
@@ -135,7 +136,7 @@ class ImageInspectionTest(SimpleTestCase):
             ValidationError,
             "Image exceeds the total pixel limit",
         ):
-            Image._inspect_image(content)
+            inspect_image(content)
 
         self.assertEqual(content.tell(), 0)
 
@@ -165,7 +166,7 @@ class ImageMetadataCleaningTest(SimpleTestCase):
 
     def test_reuses_pillow_cleaned_buffer_without_exiftool(self):
         content = self.build_oriented_png()
-        inspection = Image._inspect_image(content)
+        inspection = inspect_image(content)
         normalized_io = Image._normalize_static_orientation(content, inspection)
         self.assertIsNotNone(normalized_io)
         self.addCleanup(normalized_io.close)
@@ -215,7 +216,7 @@ class ImageMetadataCleaningTest(SimpleTestCase):
 
     async def test_async_reuses_pillow_cleaned_buffer_without_exiftool(self):
         content = self.build_oriented_png()
-        inspection = Image._inspect_image(content)
+        inspection = inspect_image(content)
         normalized_io = Image._normalize_static_orientation(content, inspection)
         self.assertIsNotNone(normalized_io)
         self.addCleanup(normalized_io.close)
