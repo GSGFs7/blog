@@ -8,3 +8,10 @@ publish = false
 markdown-it-rs = { path = "../../upstream", default-features = false }
 
 [workspace]
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = true
+panic = "unwind"
+strip = "symbols"

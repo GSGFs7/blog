@@ -30,3 +30,10 @@ url = "2"
 [dev-dependencies]
 pyo3 = { version = "0.30", features = ["auto-initialize"] }
 serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = true
+panic = "unwind"
+strip = "symbols"
