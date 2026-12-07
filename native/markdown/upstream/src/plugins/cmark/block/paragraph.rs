@@ -5,7 +5,7 @@
 //! <https://spec.commonmark.org/0.30/#paragraph>
 use crate::MarkdownIt;
 use crate::document::NodeId;
-use crate::parser::block::{BlockRule, BlockState};
+use crate::parser::block::{BlockInterrupt, BlockRule, BlockState};
 use crate::render::{HtmlBlockElementRenderer, PlainTextBlockRenderer};
 
 pub fn add(md: &mut MarkdownIt) {
@@ -45,10 +45,8 @@ impl BlockRule for ParagraphScanner {
             }
 
             // Some tags can terminate paragraph without empty line.
-            let old_line = state.line;
-            state.line = next_line;
-            let interrupted = test_paragraph_rules_at_line(state);
-            state.line = old_line;
+            let interrupted =
+                state.test_rules_at_with_interrupt(next_line, BlockInterrupt::Paragraph);
             if interrupted {
                 break;
             }
@@ -67,18 +65,3 @@ pub struct Paragraph;
 
 #[doc(hidden)]
 pub struct ParagraphScanner;
-
-/// Temporary plugin context: list interruption restrictions apply only to paragraphs.
-#[derive(Debug)]
-pub(super) struct ParagraphInterrupt;
-
-pub(super) fn test_paragraph_rules_at_line(state: &mut BlockState<'_>) -> bool {
-    let old_context = state.root_ext.insert(ParagraphInterrupt);
-    let interrupted = state.test_rules_at_line();
-    if let Some(old_context) = old_context {
-        state.root_ext.insert(old_context);
-    } else {
-        state.root_ext.remove::<ParagraphInterrupt>();
-    }
-    interrupted
-}

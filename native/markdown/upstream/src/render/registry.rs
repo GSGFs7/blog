@@ -5,11 +5,18 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use super::context::{RenderShared, render_node};
+use super::context::{RenderContext, RenderShared};
 use super::protocol::{FormatRenderers, TypedNodeRenderer};
 use super::{NodeRenderer, RenderOptions, Writer};
 use crate::common::extset::RenderExtSet;
 use crate::document::{Document, NodeId, NodeValue};
+
+/// Upper bound for upfront HTML output pre-allocation.
+const MAX_HTML_PREALLOC_BYTES: usize = 4 * 1024 * 1024;
+
+/// Minimum pre-allocated capacity that triggers a cold shrink when the rendered
+/// HTML ends up much shorter than estimated.
+const SHRINK_PREALLOC_MIN_CAP: usize = 4 * 1024;
 
 /// Registry keyed by output format and concrete node payload type.
 ///
@@ -75,14 +82,33 @@ impl RendererRegistry {
 
     /// Render a document.
     ///
+    /// When a node has no renderer registered for `format`:
+    /// - if the node has children (or is an internal transparent wrapper),
+    ///   rendering transparently descends into its children;
+    /// - otherwise (a non-transparent leaf or empty container), rendering
+    ///   panics.
+    ///
+    /// In particular, requesting an unregistered format panics as soon as a
+    /// non-transparent leaf or empty container is reached; an empty document
+    /// with only transparent nodes returns an empty string.
+    ///
     /// # Panics
     ///
-    /// Panics if a non-transparent leaf node has no renderer registered for `format`.
+    /// Panics if a non-transparent node with no children has no renderer
+    /// registered for `format`.
     pub fn render(&self, document: &Document, format: &str, options: &RenderOptions) -> String {
         self.render_subtree(document, document.root(), format, options)
     }
 
     /// Render a subtree using the same format registry.
+    ///
+    /// Follows the same missing-renderer behavior as [`RendererRegistry::render`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `root` is not a valid [`NodeId`] in `document`, or if a
+    /// non-transparent node with no children has no renderer registered for
+    /// `format`.
     pub fn render_subtree(
         &self,
         document: &Document,
@@ -91,9 +117,28 @@ impl RendererRegistry {
         options: &RenderOptions,
     ) -> String {
         let mut ext = RenderExtSet::new();
-        let mut output = Writer::new();
+        let initial_cap = if format == "html" && root == document.root() && document.len() > 2 {
+            document
+                .source_len()
+                .saturating_add(document.len().saturating_mul(5))
+                .min(MAX_HTML_PREALLOC_BYTES)
+        } else {
+            0
+        };
+        let mut output = Writer::with_capacity(initial_cap);
         let shared = RenderShared::new(document, self.formats.get(format), format, options);
-        render_node(&shared, &mut ext, root, &mut output);
-        output.finish()
+        RenderContext::new(&shared, &mut ext).render_node_inner(root, &mut output);
+        let mut rendered = output.finish();
+        if initial_cap >= SHRINK_PREALLOC_MIN_CAP && rendered.len().saturating_mul(2) < initial_cap
+        {
+            shrink_oversized_output(&mut rendered);
+        }
+        rendered
     }
+}
+
+#[cold]
+#[inline(never)]
+fn shrink_oversized_output(output: &mut String) {
+    output.shrink_to_fit();
 }

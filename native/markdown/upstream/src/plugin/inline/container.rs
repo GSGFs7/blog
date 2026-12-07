@@ -74,33 +74,22 @@ impl<'a> InlineContainerState<'a> {
         }
     }
 
-    /// Unconsumed source available to this rule.
-    ///
-    /// The returned reference borrows the underlying source, not `self`, so it
-    /// remains usable after advancing the cursor.
+    /// Unconsumed source window (borrows the underlying source, not `self`).
     pub fn remaining(&self) -> &'a str {
         self.cursor.remaining()
     }
 
-    /// Return the part of [`remaining`](Self::remaining) covered by `range`.
-    ///
-    /// Offsets are relative to the remaining source. Returns `None` if the
-    /// range is reversed, out of bounds, or not on UTF-8 boundaries.
+    /// Slice of [`remaining`](Self::remaining), or `None` if out of bounds or not on UTF-8 boundaries.
     pub fn remaining_slice(&self, range: Range<usize>) -> Option<&'a str> {
         self.cursor.remaining_slice(range)
     }
 
-    /// The complete source window visible to this rule.
-    ///
-    /// The returned reference borrows the underlying source, not `self`.
+    /// Complete source window visible to this rule (borrows the underlying source, not `self`).
     pub fn source(&self) -> &'a str {
         self.cursor.source()
     }
 
-    /// Return the part of [`source`](Self::source) covered by `range`.
-    ///
-    /// Offsets are relative to the complete source window. Returns `None` if
-    /// the range is reversed, out of bounds, or not on UTF-8 boundaries.
+    /// Slice of [`source`](Self::source), or `None` if out of bounds or not on UTF-8 boundaries.
     pub fn source_slice(&self, range: Range<usize>) -> Option<&'a str> {
         self.cursor.source_slice(range)
     }
@@ -125,15 +114,12 @@ impl<'a> InlineContainerState<'a> {
         self.cursor.consume(literal)
     }
 
-    /// Consume one character, returning it when one is available.
+    /// Consume and return the next character, if any.
     pub fn consume_char(&mut self) -> Option<char> {
         self.cursor.consume_char()
     }
 
-    /// Advance the cursor by exactly `bytes` bytes.
-    ///
-    /// Returns `false` without moving the cursor when the range is outside the
-    /// source or not on a UTF-8 boundary.
+    /// Advance by `bytes`, returning `false` without moving if out of bounds or off a UTF-8 boundary.
     pub fn advance_bytes(&mut self, bytes: usize) -> bool {
         self.cursor.advance_bytes(bytes)
     }
@@ -240,7 +226,7 @@ type ParseFn<T> =
 #[must_use = "call finish() to add this container to its plugin"]
 pub struct InlineContainerBuilder<T: NodeValue, P = (), R = ()> {
     plugin: PluginSpec,
-    rule: String,
+    rule: Option<String>,
     marker: char,
     parse: P,
     render: R,
@@ -249,10 +235,10 @@ pub struct InlineContainerBuilder<T: NodeValue, P = (), R = ()> {
 }
 
 impl<T: NodeValue> InlineContainerBuilder<T> {
-    pub(in crate::plugin) fn new(plugin: PluginSpec, rule: String) -> Self {
+    pub(in crate::plugin) fn new(plugin: PluginSpec) -> Self {
         Self {
             plugin,
-            rule,
+            rule: None,
             marker: '\0',
             parse: (),
             render: (),
@@ -263,6 +249,13 @@ impl<T: NodeValue> InlineContainerBuilder<T> {
 }
 
 impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
+    /// Set an optional local name for this rule (used in diagnostics and
+    /// duplicate-rule checks within the owning plugin).
+    pub fn name(mut self, rule: impl Into<String>) -> Self {
+        self.rule = Some(rule.into());
+        self
+    }
+
     /// Set the character that may start this container.
     pub fn marker(mut self, marker: char) -> Self {
         self.marker = marker;
@@ -284,10 +277,7 @@ impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
     ///
     /// ```
     /// use markdown_it::MarkdownIt;
-    /// use markdown_it::parser::inline::helpers::paired_span::{
-    ///     EscapePolicy, NestingPolicy, PairOptions,
-    /// };
-    /// use markdown_it::plugin::PluginSpec;
+    /// use markdown_it::plugin::{EscapePolicy, NestingPolicy, PairOptions, PluginSpec};
     ///
     /// #[derive(Debug)]
     /// struct Annotation;
@@ -301,7 +291,7 @@ impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
     ///         .nesting(NestingPolicy::SamePair);
     ///
     ///     PluginSpec::new("annotation")
-    ///         .inline_container::<Annotation>("annotation")
+    ///         .inline_container::<Annotation>()
     ///         .marker('[')
     ///         .parse(move |cx| {
     ///             cx.consume_part(&bracket)?;
@@ -343,10 +333,8 @@ impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
         }
     }
 
-    /// Register an HTML callback that can render the container's children.
-    ///
-    /// Use [`ContainerHtml::render_children`] to render the parsed body.
-    /// Repeated registrations for the same format replace earlier ones.
+    /// Register an HTML callback (use [`ContainerHtml::render_children`] or
+    /// [`ContainerHtml::render_part`] for the body).
     pub fn render_html<F>(self, render: F) -> InlineContainerBuilder<T, P, WithRenderer>
     where
         F: for<'a, 'b> Fn(&T, &mut ContainerHtml<'a, 'b>) + Send + Sync + 'static,
@@ -354,9 +342,8 @@ impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
         self.render_with("html", ContainerHtmlRenderer::<F, T, false>::new(render))
     }
 
-    /// Register a plain-text callback that can render the container's children.
-    ///
-    /// Use [`ContainerText::render_children`] to render the parsed body.
+    /// Register a plain-text callback (use [`ContainerText::render_children`] or
+    /// [`ContainerText::render_part`] for the body).
     pub fn render_text<F>(self, render: F) -> InlineContainerBuilder<T, P, WithRenderer>
     where
         F: for<'a, 'b> Fn(&T, &mut ContainerText<'a, 'b>) + Send + Sync + 'static,
@@ -364,11 +351,7 @@ impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
         self.render_with("text", ContainerTextRenderer::<F, T, false>::new(render))
     }
 
-    /// Wrap this container's children in an HTML tag.
-    ///
-    /// This is a shortcut for [`render_with`](Self::render_with). Existing node
-    /// attributes are written on the tag. The last renderer registered for a
-    /// payload type and format wins.
+    /// Wrap this container's children in HTML `tag`, preserving node attributes.
     ///
     /// # Panics
     ///
@@ -379,11 +362,7 @@ impl<T: NodeValue, P, R> InlineContainerBuilder<T, P, R> {
         self.render_with("html", ContainerTagRenderer::<T>::new(tag))
     }
 
-    /// Register a low-level renderer for an output format.
-    ///
-    /// May be called repeatedly for different formats. The renderer can use
-    /// [`RenderContext::render_children`] to emit the container's parsed
-    /// children in the active output format.
+    /// Register a low-level [`NodeRenderer`] for `format`.
     pub fn render_with<N: NodeRenderer<T>>(
         mut self,
         format: impl Into<String>,
@@ -446,12 +425,16 @@ impl NodeRenderer<InlineContainerPart> for PartRenderer {
 }
 
 struct ConfiguredInlineContainer<T: NodeValue> {
-    rule: String,
+    rule: Option<String>,
     marker: char,
     parse: ParseFn<T>,
 }
 
 impl<T: NodeValue> ConfiguredInlineContainer<T> {
+    fn rule_label(&self) -> &str {
+        self.rule.as_deref().unwrap_or("<unnamed>")
+    }
+
     fn run(&self, state: &mut InlineState<'_>) -> Option<(Option<NodeId>, usize)> {
         let (value, parts, consumed) = {
             let mut cx = InlineContainerState::new(state);
@@ -459,9 +442,9 @@ impl<T: NodeValue> ConfiguredInlineContainer<T> {
             (value, cx.take_parts(), cx.consumed_bytes())
         };
 
-        assert_progress(&self.rule, state.remaining(), consumed);
+        assert_progress(self.rule_label(), state.remaining(), consumed);
         for range in &parts {
-            assert_part_range(&self.rule, state.remaining(), range, consumed);
+            assert_part_range(self.rule_label(), state.remaining(), range, consumed);
         }
 
         let node = state.document.create_node(value);
@@ -495,29 +478,32 @@ impl<T: NodeValue> ConfiguredInlineContainer<T> {
         };
 
         for range in &parts {
-            assert_part_range(&self.rule, state.remaining(), range, consumed);
+            assert_part_range(self.rule_label(), state.remaining(), range, consumed);
         }
-        assert_progress(&self.rule, state.remaining(), consumed);
+        assert_progress(self.rule_label(), state.remaining(), consumed);
 
         Some(consumed)
     }
 }
 
 impl<T: NodeValue> PluginInstaller for ConfiguredInlineContainer<T> {
-    fn name(&self) -> &str {
-        &self.rule
+    fn name(&self) -> Option<&str> {
+        self.rule.as_deref()
     }
 
     fn validate(&self) {
-        assert!(
-            !self.rule.is_empty(),
-            "inline container rule name must not be empty"
-        );
+        if let Some(rule) = &self.rule {
+            assert!(
+                !rule.is_empty(),
+                "inline container rule name must not be empty"
+            );
+        }
     }
 
-    fn install(self: Box<Self>, md: &mut MarkdownIt, context: &PluginInstallContext<'_>) {
+    fn install(mut self: Box<Self>, md: &mut MarkdownIt, context: &PluginInstallContext<'_>) {
+        let mark = context.inline_rule_mark(self.rule.as_deref());
+        self.rule = Some(context.rule_label(self.rule.as_deref()));
         let container = Arc::new(*self);
-        let mark = crate::plugin::identity::rule_mark("inline", context.name, &container.rule);
 
         let run_container = Arc::clone(&container);
         let run = Arc::new(move |state: &mut InlineState<'_>| run_container.run(state));

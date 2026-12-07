@@ -47,17 +47,6 @@ impl<'a, 'b> ContainerHtml<'a, 'b> {
         self.node
     }
 
-    /// Best-effort original Markdown source covered by this node (`sourcemap` feature).
-    ///
-    /// Returns `None` if no source map is present or the range is not a valid slice of
-    /// [`Document::source`]. This is a hint and may not match the rendered content.
-    #[cfg(feature = "sourcemap")]
-    pub fn source_text(&self) -> Option<&'b str> {
-        let document = self.context.document();
-        let (start, end) = document.node(self.node).srcmap()?.get_byte_offsets();
-        document.source().get(start..end)
-    }
-
     /// Add a child element.
     pub fn element(&mut self, tag: impl AsRef<str>) -> HtmlElement<'_> {
         self.html.element(tag)
@@ -110,15 +99,11 @@ impl<'a, 'b> ContainerHtml<'a, 'b> {
     }
 }
 
-/// Plain-text writer passed to `render_text` callbacks.
+/// Plain-text writer passed to container/pair `render_text` callbacks.
 ///
-/// Used by [`InlineContainerBuilder`](crate::plugin::InlineContainerBuilder),
-/// [`InlinePairBuilder`](crate::plugin::InlinePairBuilder), and
-/// [`BlockContainerBuilder`](crate::plugin::BlockContainerBuilder).
-///
-/// Children are not rendered automatically: call
-/// [`render_children`](Self::render_children) for the whole body or
-/// [`render_part`](Self::render_part) for one inline-container part.
+/// Plain-text counterpart to [`ContainerHtml`]: children are rendered only when
+/// [`render_children`](Self::render_children) or [`render_part`](Self::render_part)
+/// is called.
 pub struct ContainerText<'a, 'b> {
     output: &'a mut Writer,
     context: &'a mut RenderContext<'b>,
@@ -148,17 +133,6 @@ impl<'a, 'b> ContainerText<'a, 'b> {
         self.node
     }
 
-    /// Best-effort original Markdown source covered by this node.
-    ///
-    /// See [`ContainerHtml::source_text`]; the result is a hint and may not
-    /// match the rendered content.
-    #[cfg(feature = "sourcemap")]
-    pub fn source_text(&self) -> Option<&'b str> {
-        let document = self.context.document();
-        let (start, end) = document.node(self.node).srcmap()?.get_byte_offsets();
-        document.source().get(start..end)
-    }
-
     /// Append a string to the output buffer.
     pub fn write_str(&mut self, value: &str) {
         self.output.write_str(value);
@@ -178,10 +152,7 @@ impl<'a, 'b> ContainerText<'a, 'b> {
         self.output.write_fmt(args);
     }
 
-    /// Render one inline-container part by zero-based index.
-    ///
-    /// See [`ContainerHtml::render_part`]. Missing indices and non-inline
-    /// containers produce no output.
+    /// Write one inline-container part by zero-based index (see [`ContainerHtml::render_part`]).
     pub fn render_part(&mut self, index: usize) {
         if let Some(&part) = self.context.document().children(self.node).get(index) {
             if self
@@ -195,11 +166,7 @@ impl<'a, 'b> ContainerText<'a, 'b> {
         }
     }
 
-    /// Render the whole body in the active output format.
-    ///
-    /// For inline containers this renders every part in order. Use
-    /// [`render_part`](Self::render_part) to render one part; see
-    /// [`ContainerHtml::render_children`] for details.
+    /// Write the whole body in the active format (see [`ContainerHtml::render_children`]).
     pub fn render_children(&mut self) {
         self.context.render_children(self.node, self.output);
     }

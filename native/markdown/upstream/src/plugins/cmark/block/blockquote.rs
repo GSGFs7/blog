@@ -5,7 +5,7 @@
 //! <https://spec.commonmark.org/0.30/#block-quotes>
 use crate::MarkdownIt;
 use crate::document::{Node, NodeId};
-use crate::parser::block::{BlockRule, BlockState, find_indent_of_from_column};
+use crate::parser::block::{BlockInterrupt, BlockRule, BlockState, find_indent_of_from_column};
 use crate::plugins::cmark::block::reference::Definition;
 use crate::render::{
     NodeRenderer,
@@ -57,10 +57,6 @@ pub fn add(md: &mut MarkdownIt) {
 #[doc(hidden)]
 pub struct BlockquoteScanner;
 
-/// Table headers cannot interrupt lazy blockquote continuations.
-#[derive(Debug)]
-pub(crate) struct BlockquoteInterrupt;
-
 fn is_blockquote_line(line: &str, line_indent: i32, max_indent: i32) -> bool {
     if line_indent >= max_indent {
         return false;
@@ -86,9 +82,50 @@ impl BlockRule for BlockquoteScanner {
     fn run(state: &mut BlockState<'_>) -> Option<(Option<NodeId>, usize)> {
         <Self as BlockRule>::check(state)?;
 
-        let mut old_line_offsets = Vec::new();
+        struct BlockquoteGuard<'s, 'a> {
+            state: &'s mut BlockState<'a>,
+            start_line: usize,
+            old_line_offsets: Vec<crate::parser::block::LineOffset>,
+            old_indent: usize,
+            old_node: NodeId,
+            old_line_min: usize,
+            old_line_max: usize,
+            old_tight: bool,
+        }
+        impl Drop for BlockquoteGuard<'_, '_> {
+            fn drop(&mut self) {
+                for (idx, line_offset) in self.old_line_offsets.iter_mut().enumerate() {
+                    std::mem::swap(
+                        &mut self.state.line_offsets[idx + self.start_line],
+                        line_offset,
+                    );
+                }
+                self.state.line = self.start_line;
+                self.state.line_min = self.old_line_min;
+                self.state.line_max = self.old_line_max;
+                self.state.blk_indent = self.old_indent;
+                self.state.tight = self.old_tight;
+                self.state.node = self.old_node;
+            }
+        }
+
         let start_line = state.line;
-        let mut next_line = state.line;
+        let old_indent = state.blk_indent;
+        let old_node = state.node;
+        let old_line_min = state.line_min;
+        let old_line_max = state.line_max;
+        let old_tight = state.tight;
+        let mut guard = BlockquoteGuard {
+            state,
+            start_line,
+            old_line_offsets: Vec::new(),
+            old_indent,
+            old_node,
+            old_line_min,
+            old_line_max,
+            old_tight,
+        };
+        let mut next_line = start_line;
         let mut last_line_empty = false;
 
         // Search the end of the block
@@ -109,7 +146,7 @@ impl BlockRule for BlockquoteScanner {
         //     > test
         //      - - -
         //     ```
-        while next_line < state.line_max {
+        while next_line < guard.state.line_max {
             // check if it's outdented, i.e. it's inside list item and indented
             // less than said list item:
             //
@@ -118,33 +155,33 @@ impl BlockRule for BlockquoteScanner {
             //    > current blockquote
             // 2. checking this line
             // ```
-            let is_outdented = state.line_indent(next_line) < 0;
-            let line = state.get_line(next_line).to_owned();
-            let mut chars = line.chars();
+            let is_outdented = guard.state.line_indent(next_line) < 0;
 
-            match chars.next() {
+            match guard.state.get_line(next_line).as_bytes().first().copied() {
                 None => {
                     // Case 1: line is not inside the blockquote, and this line is empty.
                     break;
                 }
-                Some('>') if !is_outdented => {
+                Some(b'>') if !is_outdented => {
                     // This line is inside the blockquote.
 
                     // set offset past spaces and ">"
-                    let offsets = &state.line_offsets[next_line];
-                    let marker_pos = offsets.first_nonspace;
-                    let line_slice = &state.src[offsets.line_start..offsets.line_end];
-                    let line_end_relative = offsets.line_end - offsets.line_start;
+                    let offsets = guard.state.line_offsets[next_line];
+                    let line_start = offsets.line_start();
+                    let line_end = offsets.line_end();
+                    let marker_pos = offsets.first_nonspace();
+                    let line_slice = &guard.state.src[line_start..line_end];
+                    let line_end_relative = line_end - line_start;
                     let marker_indent = offsets.indent_nonspace;
 
-                    old_line_offsets.push(state.line_offsets[next_line].clone());
+                    guard.old_line_offsets.push(offsets);
 
                     // Consume the optional space after '>'; a tab is consumed
                     // only when it is exactly one column wide.
                     let mut pos = marker_pos + 1;
-                    let mut column = marker_indent + 1 + offsets.tab_offset;
+                    let mut column = marker_indent + 1 + offsets.tab_offset();
                     let mut space_after_marker = false;
-                    match state.src.as_bytes().get(pos) {
+                    match guard.state.src.as_bytes().get(pos) {
                         Some(b' ') => {
                             pos += 1;
                             column += 1;
@@ -163,18 +200,17 @@ impl BlockRule for BlockquoteScanner {
 
                     let (indent_after_marker, first_nonspace) = find_indent_of_from_column(
                         line_slice,
-                        pos - offsets.line_start,
+                        pos - line_start,
                         column.max(0) as usize,
                     );
 
                     last_line_empty = first_nonspace == line_end_relative;
 
-                    state.line_offsets[next_line].tab_offset =
-                        marker_indent + 1 + i32::from(space_after_marker);
-                    state.line_offsets[next_line].content_start = pos;
-                    state.line_offsets[next_line].indent_nonspace = indent_after_marker as i32;
-                    state.line_offsets[next_line].first_nonspace =
-                        first_nonspace + state.line_offsets[next_line].line_start;
+                    let line_offset = &mut guard.state.line_offsets[next_line];
+                    line_offset.set_tab_offset(marker_indent + 1 + i32::from(space_after_marker));
+                    line_offset.set_content_start(pos);
+                    line_offset.indent_nonspace = indent_after_marker as i32;
+                    line_offset.set_first_nonspace(first_nonspace + line_start);
                     next_line += 1;
                     continue;
                 }
@@ -187,15 +223,9 @@ impl BlockRule for BlockquoteScanner {
             }
 
             // Case 3: another tag found.
-            state.line = next_line;
-
-            let old_context = state.root_ext.insert(BlockquoteInterrupt);
-            let interrupted = state.test_rules_at_line();
-            if let Some(old_context) = old_context {
-                state.root_ext.insert(old_context);
-            } else {
-                state.root_ext.remove::<BlockquoteInterrupt>();
-            }
+            let interrupted = guard
+                .state
+                .test_rules_at_with_interrupt(next_line, BlockInterrupt::Blockquote);
             if interrupted {
                 // Quirk to enforce "hard termination mode" for paragraphs;
                 // normally if you call `nodeize(state, startLine, nextLine)`,
@@ -203,46 +233,41 @@ impl BlockRule for BlockquoteScanner {
                 // but if blockquote is terminated by another tag, they shouldn't
                 //state.line_max = next_line;
 
-                if state.blk_indent != 0 {
+                if guard.state.blk_indent != 0 {
                     // state.blkIndent was non-zero, we now set it to zero,
                     // so we need to re-calculate all offsets to appear as
                     // if indent wasn't changed
-                    old_line_offsets.push(state.line_offsets[next_line].clone());
-                    state.line_offsets[next_line].indent_nonspace -= state.blk_indent as i32;
+                    guard
+                        .old_line_offsets
+                        .push(guard.state.line_offsets[next_line]);
+                    guard.state.line_offsets[next_line].indent_nonspace -=
+                        guard.state.blk_indent as i32;
                 }
 
                 break;
             }
 
-            old_line_offsets.push(state.line_offsets[next_line].clone());
+            guard
+                .old_line_offsets
+                .push(guard.state.line_offsets[next_line]);
 
             // A negative indentation means that this is a paragraph continuation
             //
-            state.line_offsets[next_line].indent_nonspace = -1;
+            guard.state.line_offsets[next_line].indent_nonspace = -1;
             next_line += 1;
         }
 
-        let old_indent = state.blk_indent;
-        state.blk_indent = 0;
+        let node = guard.state.document.create_node(Blockquote);
+        guard.state.blk_indent = 0;
+        guard.state.node = node;
+        guard.state.line = start_line;
+        guard.state.line_min = start_line;
+        guard.state.line_max = next_line;
+        guard.state.tokenize_nested();
+        let end_line = guard.state.line;
+        drop(guard);
 
-        let old_node = std::mem::replace(&mut state.node, state.document.create_node(Blockquote));
-        let old_line_max = state.line_max;
-        state.line = start_line;
-        state.line_max = next_line;
-        state.tokenize_nested();
-        next_line = state.line;
-        state.line = start_line;
-        state.line_max = old_line_max;
-
-        // Restore original tShift; this might not be necessary since the parser
-        // has already been here, but just to make sure we can do that.
-        for (idx, line_offset) in old_line_offsets.iter_mut().enumerate() {
-            std::mem::swap(&mut state.line_offsets[idx + start_line], line_offset);
-        }
-        state.blk_indent = old_indent;
-
-        let node = std::mem::replace(&mut state.node, old_node);
-        Some((Some(node), next_line - start_line))
+        Some((Some(node), end_line - start_line))
     }
 }
 

@@ -10,7 +10,7 @@ use crate::document::{Document, Node, NodeId};
 /// ```rust
 /// use markdown_it::document::{Document, Root, Text};
 ///
-/// let mut document = Document::new("", Root::new(""));
+/// let mut document = Document::new(Root::new());
 /// let id = document.create_node(Text::new("hello"));
 /// assert_eq!(document.value::<Text>(id).unwrap().as_str(), "hello");
 ///
@@ -137,20 +137,33 @@ pub enum TextBoundary {
 /// One item in a document's text projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextEvent {
+    /// One character emitted by a [`TextProjectionKind::Writable`] or [`TextProjectionKind::ReadOnly`] node.
     Char {
+        /// Owning node ID.
         node: NodeId,
+        /// UTF-8 byte offset of `ch` within the node's projected text slice.
         byte_offset: usize,
+        /// The character at `byte_offset`.
         ch: char,
+        /// Whether a follow-up [`EditBatch`](crate::document::edit::EditBatch) may replace this character.
         writable: bool,
+        /// Zero-based depth relative to the traversal root.
         nesting_level: u32,
     },
+    /// A semantic boundary separating adjacent text regions.
     Boundary(TextBoundary),
+    /// Entering a node before its content and children.
     Enter {
+        /// Entered node ID.
         node: NodeId,
+        /// Zero-based depth relative to the traversal root.
         nesting_level: u32,
     },
+    /// Leaving a node after its content and children.
     Exit {
+        /// Exited node ID.
         node: NodeId,
+        /// Zero-based depth relative to the traversal root.
         nesting_level: u32,
     },
 }

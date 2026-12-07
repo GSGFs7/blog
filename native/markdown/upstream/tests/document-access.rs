@@ -105,20 +105,20 @@ fn document_projection_preserves_subtree_depth_and_edit_offsets() {
 }
 
 #[derive(Debug)]
-struct SourceContext(std::ops::Range<usize>);
+struct ReadOnlyContext(String);
 
 fn source_projection<'a>(doc: &'a Document, node: &'a Node) -> TextProjectionKind<'a> {
-    if let Some(context) = doc.value::<SourceContext>(node.id()) {
-        TextProjectionKind::ReadOnly(&doc.source()[context.0.clone()])
+    if let Some(context) = doc.value::<ReadOnlyContext>(node.id()) {
+        TextProjectionKind::ReadOnly(&context.0)
     } else {
         document_projection(doc, node)
     }
 }
 
 #[test]
-fn external_classifier_can_borrow_document_source_as_read_only_context() {
-    let mut doc = Document::new("前雪尾", Root::new("前雪尾"));
-    let context = doc.create_node(SourceContext(3..6));
+fn external_classifier_can_borrow_payload_as_read_only_context() {
+    let mut doc = Document::new(Root::new());
+    let context = doc.create_node(ReadOnlyContext("雪".into()));
     doc.push_child(doc.root(), context);
     let text = doc.create_node(Text::new("edited"));
     doc.push_child(doc.root(), text);
@@ -200,7 +200,7 @@ fn external_payload_mutation_replacement_and_removal_preserve_ownership() {
     };
     let mut md = MarkdownIt::empty();
     md.add_renderer::<Badge, _>("html", BadgeRenderer);
-    let mut doc = Document::new("", Root::new(""));
+    let mut doc = Document::new(Root::new());
     let root = doc.root();
     let id = doc.create_node(badge());
     doc.push_child(root, id);
@@ -238,8 +238,8 @@ fn external_payload_mutation_replacement_and_removal_preserve_ownership() {
 #[test]
 fn borrowed_unicode_text_can_produce_edits_without_copying_the_input() {
     let md = MarkdownIt::new();
-    let mut doc = md.parse("雪 &amp; <tag>");
-    let source = doc.source().to_owned();
+    let source = "雪 &amp; <tag>";
+    let mut doc = md.parse(source);
     let mut edits = EditBatch::new();
     let mut edited = None;
     for event in doc.events(doc.root()) {
@@ -264,7 +264,7 @@ fn borrowed_unicode_text_can_produce_edits_without_copying_the_input() {
         "<p>新雨 &amp; &lt;tag&gt;</p>\n"
     );
     assert_eq!(md.render_document(&doc, "text"), "新雨 & <tag>\n");
-    assert_eq!(doc.source(), source);
+    assert_eq!(doc.source_len(), source.len());
     #[cfg(feature = "sourcemap")]
     assert_eq!(doc.node(id).srcmap(), srcmap);
 }
@@ -272,10 +272,10 @@ fn borrowed_unicode_text_can_produce_edits_without_copying_the_input() {
 #[test]
 fn owned_text_snapshot_and_generated_node_outlive_the_source_document() {
     let snapshot = {
-        let doc = Document::new("unrelated source", Text::new("decoded & edited 雪"));
+        let doc = Document::new(Text::new("decoded & edited 雪"));
         doc.text(doc.root()).unwrap().to_owned()
     };
-    let mut doc = Document::new("", Text::new(snapshot));
+    let mut doc = Document::new(Text::new(snapshot));
     let id = doc.root();
     assert_eq!(doc.text(id), Some("decoded & edited 雪"));
     let md = MarkdownIt::empty();
@@ -409,16 +409,11 @@ fn built_in_text_payloads_expose_accessors_instead_of_storage_fields() {
     code_block.set_content("y\n");
     assert_eq!(code_block.as_str(), "y\n");
 
-    let mut fence = CodeFence::new("rust", '`', 3, "fn main() {}\n", "language-");
+    let mut fence = CodeFence::new("rust", '`', 3, "fn main() {}\n");
     assert_eq!(fence.as_str(), "fn main() {}\n");
     assert_eq!(
-        (
-            fence.info.as_str(),
-            fence.marker,
-            fence.marker_len,
-            fence.lang_prefix.as_str()
-        ),
-        ("rust", '`', 3, "language-")
+        (fence.info.as_str(), fence.marker, fence.marker_len),
+        ("rust", '`', 3)
     );
     fence.set_content("let x = 1;\n");
     assert_eq!(fence.as_str(), "let x = 1;\n");
@@ -435,8 +430,8 @@ fn built_in_text_payloads_expose_accessors_instead_of_storage_fields() {
     assert_eq!((front_matter.start_line, front_matter.end_line), (0, 2));
 
     let doc = markdown_it::MarkdownIt::new().parse("source");
-    let root = doc.value::<Root>(doc.root()).unwrap();
-    assert_eq!(root.content(), "source");
+    assert!(doc.value::<Root>(doc.root()).is_some());
+    assert_eq!(doc.source_len(), "source".len());
 }
 
 #[test]
@@ -475,4 +470,59 @@ fn image_alt_is_derived_from_children_and_text_edits_keep_metadata() {
         md.render_document(&doc, "html"),
         "<p><img src=\"/img\" alt=\"\"></p>\n"
     );
+}
+
+#[test]
+fn real_markdown_preserves_text_html_and_linebreak_semantics() {
+    use markdown_it::document::text::TextBoundary;
+    use markdown_it::plugins::cmark::block::paragraph::Paragraph;
+    use markdown_it::plugins::cmark::inline::newline::{Hardbreak, Softbreak};
+    use markdown_it::plugins::html::html_inline::HtmlInline;
+
+    fn smartquotes_like<'a>(document: &'a Document, node: &'a Node) -> TextProjectionKind<'a> {
+        if let Some(text) = document.text(node.id()) {
+            TextProjectionKind::Writable(text)
+        } else if let Some(html) = node.cast::<HtmlInline>() {
+            TextProjectionKind::ReadOnly(html.as_str())
+        } else if node.is::<Paragraph>() || node.is::<Hardbreak>() || node.is::<Softbreak>() {
+            TextProjectionKind::Boundary(TextBoundary::Space)
+        } else {
+            TextProjectionKind::Transparent
+        }
+    }
+
+    let mut md = MarkdownIt::empty();
+    markdown_it::plugins::cmark::add(&mut md);
+    markdown_it::plugins::html::add(&mut md);
+    let document = md.parse("A *雪*\n<b title=\"q\">B</b>  \nC");
+    let events: Vec<_> = document.text_events(smartquotes_like).collect();
+
+    let writable: String = events
+        .iter()
+        .filter_map(|event| match event {
+            TextEvent::Char {
+                ch, writable: true, ..
+            } => Some(*ch),
+            _ => None,
+        })
+        .collect();
+    let read_only: String = events
+        .iter()
+        .filter_map(|event| match event {
+            TextEvent::Char {
+                ch,
+                writable: false,
+                ..
+            } => Some(*ch),
+            _ => None,
+        })
+        .collect();
+    let spaces = events
+        .iter()
+        .filter(|event| matches!(event, TextEvent::Boundary(TextBoundary::Space)))
+        .count();
+
+    assert_eq!(writable, "A 雪BC");
+    assert_eq!(read_only, "<b title=\"q\"></b>");
+    assert_eq!(spaces, 3);
 }
