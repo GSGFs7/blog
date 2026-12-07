@@ -28,7 +28,7 @@ fn inline_renderers_preserve_formats_and_override_in_registration_order() {
         // Register before the parser to verify that parser configuration keeps
         // every renderer, and mix shortcuts with the generic registration API.
         let leaf = PluginSpec::new("label")
-            .inline_leaf::<Label>("label")
+            .inline_leaf::<Label>()
             .render_with("text", LabelRenderer)
             .marker('@')
             .parse(|cx| cx.consume("@").then(|| Label("<&>".into())));
@@ -66,7 +66,7 @@ fn inline_renderers_preserve_formats_and_override_in_registration_order() {
 #[test]
 fn leaf_can_register_only_a_non_html_renderer() {
     let plugin = PluginSpec::new("text-only")
-        .inline_leaf::<Label>("label")
+        .inline_leaf::<Label>()
         .marker('@')
         .parse(|cx| cx.consume("@").then(|| Label("plain".into())))
         .render_text(|label, out| out.write_str(&label.0))
@@ -85,7 +85,7 @@ fn inline_text_callback_keeps_captured_configuration_and_pair_children() {
 
     let prefix = String::from("label:");
     let plugin = PluginSpec::new("labels")
-        .inline_leaf::<Label>("label")
+        .inline_leaf::<Label>()
         .render_text(move |label, out| {
             out.write_str(&prefix);
             out.write_str(&label.0);
@@ -96,7 +96,7 @@ fn inline_text_callback_keeps_captured_configuration_and_pair_children() {
             html.text(&label.0);
         })
         .finish()
-        .inline_pair::<Mark>("mark")
+        .inline_pair::<Mark>()
         .delimiter::<'=', 2, true>()
         .value(|| Mark)
         .html_tag("mark")
@@ -117,7 +117,7 @@ fn inline_text_callback_keeps_captured_configuration_and_pair_children() {
 fn block_text_callback_separates_adjacent_blocks_without_duplicate_line_breaks() {
     for trailing_newline in [false, true] {
         let plugin = PluginSpec::new("notice")
-            .block_leaf::<Label>("notice")
+            .block_leaf::<Label>()
             .render_text(move |label, out| {
                 out.write_str(&label.0);
                 if trailing_newline {
@@ -144,12 +144,10 @@ fn text_shortcuts_and_generic_renderers_follow_the_same_override_order() {
     for block in [false, true] {
         for custom_last in [false, true] {
             let plugin = if block {
-                let leaf = PluginSpec::new("label")
-                    .block_leaf::<Label>("label")
-                    .parse(|cx| {
-                        cx.advance_lines(1);
-                        Some(Label("payload".into()))
-                    });
+                let leaf = PluginSpec::new("label").block_leaf::<Label>().parse(|cx| {
+                    cx.advance_lines(1);
+                    Some(Label("payload".into()))
+                });
                 if custom_last {
                     leaf.render_text(|label, out| out.write_str(&label.0))
                         .render_with("text", Literal("custom"))
@@ -161,7 +159,7 @@ fn text_shortcuts_and_generic_renderers_follow_the_same_override_order() {
                 }
             } else {
                 let leaf = PluginSpec::new("label")
-                    .inline_leaf::<Label>("label")
+                    .inline_leaf::<Label>()
                     .marker('@')
                     .parse(|cx| cx.consume("@").then(|| Label("payload".into())));
                 if custom_last {
@@ -189,7 +187,7 @@ fn text_shortcuts_and_generic_renderers_follow_the_same_override_order() {
 #[test]
 fn block_custom_renderer_controls_output_without_automatic_line_breaks() {
     let leaf = PluginSpec::new("block")
-        .block_leaf::<Label>("block")
+        .block_leaf::<Label>()
         .render_with("html", Literal("first"))
         .render_with("text", LabelRenderer)
         .parse(|cx| {
@@ -243,7 +241,7 @@ impl NodeRenderer<Label> for PairRenderer {
 #[test]
 fn pair_renderer_receives_payload_node_context_and_children_in_each_format() {
     let plugin = PluginSpec::new("spoiler")
-        .inline_pair::<Label>("spoiler")
+        .inline_pair::<Label>()
         .render_with("text", PairRenderer)
         .value(|| Label("spoiler&more".into()))
         .delimiter::<'=', 2, true>()
@@ -269,7 +267,7 @@ fn pair_renderer_receives_payload_node_context_and_children_in_each_format() {
 #[test]
 fn pair_html_tag_can_replace_a_custom_html_renderer_and_keep_other_formats() {
     let plugin = PluginSpec::new("pair")
-        .inline_pair::<Label>("pair")
+        .inline_pair::<Label>()
         .delimiter::<'=', 2, true>()
         .value(|| Label("unused".into()))
         .render_with("html", Literal("old"))
@@ -283,4 +281,62 @@ fn pair_html_tag_can_replace_a_custom_html_renderer_and_keep_other_formats() {
         "<p><mark>content</mark></p>\n"
     );
     assert_eq!(md.render_document(&document, "text"), "plain\n");
+}
+
+#[test]
+fn builtin_renderer_override_affects_only_target_type_and_format() {
+    use markdown_it::plugins::cmark::block::paragraph::Paragraph;
+
+    struct DivParagraph;
+    impl NodeRenderer<Paragraph> for DivParagraph {
+        fn render(&self, node: &Node, _: &Paragraph, cx: &mut RenderContext<'_>, out: &mut Writer) {
+            cx.cr(out);
+            out.write_str("<div class=\"p\">");
+            cx.render_children(node.id(), out);
+            out.write_str("</div>");
+            cx.cr(out);
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    let document = md.parse("hello **world**");
+    assert_eq!(
+        md.render_document(&document, "html"),
+        "<p>hello <strong>world</strong></p>\n"
+    );
+    assert_eq!(md.render_document(&document, "text"), "hello world\n");
+
+    // Replacing a built-in HTML renderer returns true and leaves other formats
+    // and payload types untouched.
+    assert!(md.add_renderer::<Paragraph, _>("html", DivParagraph));
+    assert_eq!(
+        md.render_document(&document, "html"),
+        "<div class=\"p\">hello <strong>world</strong></div>\n"
+    );
+    assert_eq!(md.render_document(&document, "text"), "hello world\n");
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn deeply_nested_document_renders_on_a_small_thread_stack() {
+    use markdown_it::document::{Document, Root, Text};
+    use markdown_it::plugins::cmark::inline::emphasis::Em;
+
+    const DEPTH: usize = 1024;
+    let mut document = Document::new(Root::new());
+    let mut child = document.create_node(Text::new("text"));
+    for _ in 0..DEPTH {
+        let parent = document.create_node(Em { marker: '*' });
+        document.push_child(parent, child);
+        child = parent;
+    }
+    document.push_child(document.root(), child);
+
+    let html = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || MarkdownIt::new().render_document(&document, "html"))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(html, "<em>".repeat(DEPTH) + "text" + &"</em>".repeat(DEPTH));
 }

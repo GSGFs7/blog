@@ -32,7 +32,20 @@ fn unclosed_labels_with_html_side_effects_have_bounded_work() {
     let mut md = MarkdownIt::empty();
     crate::plugins::cmark::add(&mut md);
     crate::plugins::html::add(&mut md);
-    crate::plugins::extra::add(&mut md);
+    crate::plugins::extra::strikethrough::add(&mut md);
+    crate::plugins::extra::mark::add(&mut md);
+    crate::plugins::extra::beautify_links::add(&mut md);
+    #[cfg(feature = "linkify")]
+    crate::plugins::extra::linkify::add(&mut md);
+    crate::plugins::extra::tables::add(&mut md);
+    crate::plugins::extra::tasklist::add(&mut md);
+    #[cfg(feature = "syntect")]
+    crate::plugins::extra::syntect::add(&mut md);
+    crate::plugins::extra::typographer::add(&mut md);
+    crate::plugins::extra::smartquotes::add(&mut md);
+    #[cfg(feature = "katex")]
+    crate::plugins::extra::math::add(&mut md);
+    crate::plugins::extra::footnote::add(&mut md);
     md.inline
         .add_rule::<CountHtml>()
         .before::<HtmlInlineScanner>();
@@ -119,7 +132,7 @@ fn a_long_opening_run_preserves_empty_labels_at_the_cutoff() {
 fn impossible_candidates_do_not_accumulate_cache_entries() {
     let md = MarkdownIt::new();
     for source in ["[a".repeat(256), "[label] ".repeat(256)] {
-        let mut document = Document::new("", Root::new(""));
+        let mut document = Document::new(Root::new());
         let mut state = InlineState::new(
             &mut document,
             &source,
@@ -133,11 +146,18 @@ fn impossible_candidates_do_not_accumulate_cache_entries() {
         for (pos, _) in source.match_indices('[') {
             state.pos = pos;
             assert!(
-                scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None)
-                    .is_none()
+                scan_candidate(
+                    &mut state,
+                    0,
+                    false,
+                    InlineTargetFallback::Reference,
+                    None,
+                    ScanRetention::None,
+                )
+                .is_none()
             );
         }
-        let shared = state.scan_limit_cache.borrow();
+        let shared = state.scan_limit_cache().borrow();
         assert!(shared.link_scan.candidates.is_empty());
         assert!(shared.link_scan.labels.is_empty());
     }
@@ -150,7 +170,7 @@ fn nested_failures_have_a_source_sized_cache() {
     for body in ["雪a", "a `]`"] {
         let n = 256;
         let source = format!("{}{body}{}(x)", "[".repeat(n), "]".repeat(n));
-        let mut document = Document::new("", Root::new(""));
+        let mut document = Document::new(Root::new());
         let mut state = InlineState::new(
             &mut document,
             &source,
@@ -163,9 +183,16 @@ fn nested_failures_have_a_source_sized_cache() {
         );
         for pos in 0..n {
             state.pos = pos;
-            scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None);
+            scan_candidate(
+                &mut state,
+                0,
+                false,
+                InlineTargetFallback::Reference,
+                None,
+                ScanRetention::None,
+            );
         }
-        let shared = state.scan_limit_cache.borrow();
+        let shared = state.scan_limit_cache().borrow();
         let cache = &shared.link_scan;
         assert!(
             cache.candidates.len() + cache.labels.len() + cache.failed_labels.len()
@@ -183,7 +210,7 @@ fn reused_boundaries_respect_nesting_budgets_and_new_cutoffs() {
     let mut md = MarkdownIt::new();
     md.max_nesting = 3;
     let source = "[雪](/url)";
-    let mut document = Document::new("", Root::new(""));
+    let mut document = Document::new(Root::new());
     let mut state = InlineState::new(
         &mut document,
         source,
@@ -199,26 +226,53 @@ fn reused_boundaries_respect_nesting_budgets_and_new_cutoffs() {
     for depth in [2, 1, 0] {
         state.depth = depth;
         assert_eq!(
-            scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None)
-                .unwrap()
-                .end,
+            scan_candidate(
+                &mut state,
+                0,
+                false,
+                InlineTargetFallback::Reference,
+                None,
+                ScanRetention::Label,
+            )
+            .unwrap()
+            .end,
             source.len(),
         );
         assert_eq!(state.remaining(), source);
     }
     state.depth = 3;
-    assert!(scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None).is_none());
+    assert!(
+        scan_candidate(
+            &mut state,
+            0,
+            false,
+            InlineTargetFallback::Reference,
+            None,
+            ScanRetention::Label,
+        )
+        .is_none()
+    );
     // A cutoff is source-wide for this window: the earlier successful
     // cache entry cannot revive the label at a shallower depth.
     state.depth = 0;
-    assert!(scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None).is_none());
+    assert!(
+        scan_candidate(
+            &mut state,
+            0,
+            false,
+            InlineTargetFallback::Reference,
+            None,
+            ScanRetention::Label,
+        )
+        .is_none()
+    );
 }
 
 #[test]
 fn sequential_outer_candidates_do_not_retain_owned_results() {
     let md = MarkdownIt::new();
     let source = "[label](url) ".repeat(256);
-    let mut document = Document::new("", Root::new(""));
+    let mut document = Document::new(Root::new());
     let mut state = InlineState::new(
         &mut document,
         &source,
@@ -232,12 +286,20 @@ fn sequential_outer_candidates_do_not_retain_owned_results() {
     for (pos, _) in source.match_indices('[') {
         state.pos = pos;
         assert!(
-            scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None,).is_some()
+            scan_candidate(
+                &mut state,
+                0,
+                false,
+                InlineTargetFallback::Reference,
+                None,
+                ScanRetention::None,
+            )
+            .is_some()
         );
     }
     assert!(
         state
-            .scan_limit_cache
+            .scan_limit_cache()
             .borrow()
             .link_scan
             .candidates
@@ -246,10 +308,207 @@ fn sequential_outer_candidates_do_not_retain_owned_results() {
 }
 
 #[test]
+fn flat_outer_link_avoids_initializing_scan_limit_cache() {
+    let md = MarkdownIt::new();
+    let source = "Text with [links](https://example.test) words.";
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    state.pos = source.find('[').unwrap();
+    let candidate = scan_candidate(
+        &mut state,
+        0,
+        false,
+        InlineTargetFallback::Reference,
+        None,
+        ScanRetention::None,
+    )
+    .unwrap();
+    assert!(matches!(
+        candidate.target,
+        LinkTarget::Inline { href: Some(href), .. } if href == "https://example.test"
+    ));
+    assert!(state.scan_limit_cache_if_init().is_none());
+}
+
+#[test]
+fn child_initialized_shared_ext_is_visible_to_parent() {
+    let md = MarkdownIt::new();
+    let source = "hello world";
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    assert!(state.scan_limit_cache_if_init().is_none());
+    {
+        let child = state.child_state(0..5).unwrap();
+        child.shared_ext().insert(77u32);
+    }
+    assert!(state.scan_limit_cache_if_init().is_some());
+    assert_eq!(state.shared_ext().get::<u32>(), Some(&77));
+}
+
+#[test]
+fn pure_builtin_inline_rules_are_pair_probe_reusable() {
+    let md = MarkdownIt::new();
+    let rules = md.inline.rules();
+    for marker in ['*', '_', '~', '\n', '&', ']', '\\', '`'] {
+        assert!(
+            rules
+                .checks
+                .iter()
+                .any(|rule| rule.marker == marker && rule.pair_probe_reusable),
+            "expected a reusable rule for marker {marker:?}",
+        );
+    }
+    // AutolinkScanner invokes LinkFormatter, which may be stateful, so it must stay non-reusable.
+    assert!(
+        rules
+            .checks
+            .iter()
+            .filter(|rule| rule.marker == '<')
+            .all(|rule| !rule.pair_probe_reusable)
+    );
+}
+
+#[test]
+fn prefixed_link_probe_at_child_window_boundary_does_not_panic() {
+    use crate::parser::inline::InlineRule;
+
+    struct SubrangePrefix;
+    impl InlineRule for SubrangePrefix {
+        const MARKER: char = '@';
+
+        fn run(state: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
+            let children = state.parse_subrange(1..2)?;
+            for child in children {
+                state.push_node(child);
+            }
+            Some((None, 2))
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    md.inline.add_rule::<SubrangePrefix>();
+    assert_eq!(md.render("@![x](u)"), "<p>!<a href=\"u\">x</a></p>\n");
+}
+
+#[test]
+fn overlapping_sibling_windows_share_link_preflight_state() {
+    let md = MarkdownIt::new();
+    let source = format!("[a{}", "x".repeat(300));
+    let mut document = Document::new(Root::new());
+    let mut parent = InlineState::new(
+        &mut document,
+        &source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    assert!(parent.scan_limit_cache_if_init().is_none());
+
+    {
+        let mut child1 = parent.child_state(0..source.len()).unwrap();
+        assert!(
+            scan_candidate(
+                &mut child1,
+                0,
+                false,
+                InlineTargetFallback::Reference,
+                None,
+                ScanRetention::None,
+            )
+            .is_none()
+        );
+    }
+    assert!(parent.scan_limit_cache_if_init().is_none());
+
+    {
+        let mut child2 = parent.child_state(0..source.len()).unwrap();
+        assert!(
+            scan_candidate(
+                &mut child2,
+                0,
+                false,
+                InlineTargetFallback::Reference,
+                None,
+                ScanRetention::None,
+            )
+            .is_none()
+        );
+    }
+    // Second sibling sees preflight_seen and builds the shared indexed cache.
+    assert!(parent.scan_limit_cache_if_init().is_some());
+}
+
+#[test]
+fn stateful_link_formatter_is_not_bypassed_by_pair_probe_suffix_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::links::LinkFormatter;
+    use crate::parser::inline::helpers::paired_span::{PairOptions, scan_inline};
+
+    #[derive(Debug)]
+    struct CountingFormatter(AtomicUsize);
+    impl LinkFormatter for CountingFormatter {
+        fn validate_link(&self, _url: &str) -> Option<()> {
+            (self.0.fetch_add(1, Ordering::Relaxed) < 2).then_some(())
+        }
+        fn normalize_link(&self, url: &str) -> String {
+            url.to_owned()
+        }
+        fn normalize_link_text(&self, url: &str) -> String {
+            url.to_owned()
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    md.link_formatter = Box::new(CountingFormatter(AtomicUsize::new(0)));
+
+    let source = format!("&amp;{}&amp;&amp;<https://example.test/}}>", "x".repeat(64));
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        &source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    let options = PairOptions::new("&amp;", "}");
+    let offsets: Vec<usize> = source.match_indices("&amp;").map(|(i, _)| i).collect();
+    assert_eq!(offsets.len(), 3);
+    assert!(scan_inline(&mut state, offsets[0], &options).is_none());
+    assert!(scan_inline(&mut state, offsets[1], &options).is_none());
+    // On the 3rd probe the formatter rejects the autolink, exposing `}` as the closer.
+    assert!(scan_inline(&mut state, offsets[2], &options).is_some());
+}
+
+#[test]
 fn outer_scan_can_reuse_a_retained_nested_candidate() {
     let md = MarkdownIt::new();
     let source = "[[x](inner)](outer)";
-    let mut document = Document::new("", Root::new(""));
+    let mut document = Document::new(Root::new());
     let mut state = InlineState::new(
         &mut document,
         source,
@@ -262,18 +521,38 @@ fn outer_scan_can_reuse_a_retained_nested_candidate() {
     );
     // A link inside the label prevents the outer link, but its boundary
     // remains useful when the dispatcher subsequently reaches that opener.
-    assert!(scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None,).is_none());
+    assert!(
+        scan_candidate(
+            &mut state,
+            0,
+            false,
+            InlineTargetFallback::Reference,
+            None,
+            ScanRetention::None,
+        )
+        .is_none()
+    );
     assert!(
         !state
-            .scan_limit_cache
+            .scan_limit_cache()
             .borrow()
             .link_scan
             .candidates
             .is_empty()
     );
     state.pos = 1;
-    let candidate =
-        scan_candidate(&mut state, 0, false, InlineTargetFallback::Reference, None).unwrap();
-    assert_eq!(candidate.href.as_deref(), Some("inner"));
+    let candidate = scan_candidate(
+        &mut state,
+        0,
+        false,
+        InlineTargetFallback::Reference,
+        None,
+        ScanRetention::None,
+    )
+    .unwrap();
+    assert!(matches!(
+        candidate.target,
+        LinkTarget::Inline { href: Some(href), .. } if href == "inner"
+    ));
     assert_eq!(candidate.end, "[x](inner)".len());
 }

@@ -1,6 +1,12 @@
-//! Document storage.
+//! Arena-backed Markdown AST, structured editing, and text projections.
+//!
+//! A [`Document`] owns an arena of [`Node`]s addressed by generational
+//! [`NodeId`]s. Structural edits operate directly on [`Document`]; deferred
+//! content edits use [`edit::EditBatch`], and read-only character streams use
+//! [`text::TextEvents`].
 
 mod arena;
+mod children;
 mod cleanup;
 mod data;
 pub mod edit;
@@ -11,57 +17,80 @@ mod structure;
 pub mod text;
 mod value;
 
-use std::sync::Arc;
-
 use self::arena::Arena;
 pub use self::arena::NodeId;
+pub(crate) use self::children::NodeChildren;
 pub use self::events::StructuralEvent;
 pub use self::node::Node;
 pub use self::root::Root;
 pub use self::text::{Text, TextSpecial};
 pub use self::value::{HtmlAttribute, HtmlAttributes, NodeValue};
 
-/// A parsed Markdown document and its source text.
+/// A parsed Markdown document backed by a generational node arena.
 ///
+/// All [`NodeId`]s are document-local. Unless noted otherwise (such as
+/// [`Document::get_node`]), methods taking a `NodeId` panic if the ID is
+/// unknown or stale. Structural attachment methods (`push_child`,
+/// `insert_before`, `insert_after`, `replace_node`, `wrap_children`,
+/// `replace_children`) also forbid ancestor cycles, which are checked when
+/// debug assertions are enabled.
 #[derive(Debug)]
 pub struct Document {
-    source: Arc<str>,
+    source_len: usize,
     arena: Arena<Node>,
     root: NodeId,
-    /// Candidate parents that may require fragment cleanup (`EmphMarker`,
-    /// empty `Text`, or adjacent `Text` children). Present only before cleanup.
+    // TODO: other limit
+    // Shared by all inline sessions, including those parsing separate blocks.
+    remaining_reference_bytes: usize,
+    /// Candidate parents that may require fragment cleanup (empty `Text` or
+    /// adjacent `Text` children). Present only before cleanup.
     dirty_cleanup_parents: Option<Vec<NodeId>>,
 }
 
 impl Document {
     /// Create a document with its root allocated directly in the arena.
     ///
-    /// The source is stored verbatim. The root may contain any [`NodeValue`];
-    /// it starts with no children, attributes, extensions, or source mapping.
-    /// Add nodes with [`Self::create_node`] and [`Self::push_child`].
+    /// The root may contain any [`NodeValue`]; it starts with no children,
+    /// attributes, extensions, or source mapping. Add nodes with
+    /// [`Self::create_node`] and [`Self::push_child`].
     ///
     /// ```
     /// use markdown_it::document::{Document, Root, Text};
     ///
-    /// let mut document = Document::new("hello", Root::new("hello"));
+    /// let mut document = Document::new(Root::new());
     /// let text = document.create_node(Text::new("hello"));
     /// document.push_child(document.root(), text);
     /// assert_eq!(document.parent(text), Some(document.root()));
     /// ```
-    pub fn new<T: NodeValue>(source: impl Into<Arc<str>>, value: T) -> Self {
+    pub fn new<T: NodeValue>(value: T) -> Self {
+        Self::with_source_len(0, value)
+    }
+
+    /// Create a document with a known normalized source byte length.
+    pub fn with_source_len<T: NodeValue>(source_len: usize, value: T) -> Self {
         let mut arena = Arena::new();
         let root = arena.insert_with(|id| Node {
             id,
             parent: None,
-            children: Vec::new(),
+            children: NodeChildren::new(),
             data: self::data::NodeData::new(value),
         });
         Self {
-            source: source.into(),
+            remaining_reference_bytes: source_len.max(100_000),
+            source_len,
             arena,
             root,
             dirty_cleanup_parents: None,
         }
+    }
+
+    pub(crate) fn reserve_reference_bytes(&mut self, bytes: usize) -> Option<()> {
+        self.remaining_reference_bytes = self.remaining_reference_bytes.checked_sub(bytes)?;
+        Some(())
+    }
+
+    pub(crate) fn restore_reference_bytes(&mut self, bytes: usize) {
+        self.remaining_reference_bytes += bytes;
     }
 
     /// Allocate a detached node. Attach it with `push_child` before exposing the document.
@@ -72,7 +101,7 @@ impl Document {
         self.arena.insert_with(|id| Node {
             id,
             parent: None,
-            children: Vec::new(),
+            children: NodeChildren::new(),
             data: data::NodeData::new(value),
         })
     }
@@ -102,23 +131,29 @@ impl Document {
     /// Access a node by its [`NodeId`] in this document.
     ///
     /// # Panics
-    /// Panics if the slot is unknown or the generation is stale.
+    ///
+    /// Panics if `id` is invalid or stale.
+    #[inline]
     #[track_caller]
     pub fn node(&self, id: NodeId) -> &Node {
         match self.arena.get(id) {
             Some(node) => node,
-            None => panic!("invalid or stale node ID: {id:?}"),
+            None => invalid_node_id(id),
         }
     }
 
     /// Mutably access a node by its [`NodeId`] in this document.
     ///
     /// # Panics
-    /// Panics if the slot is unknown or the generation is stale.
+    ///
+    /// Panics if `id` is invalid or stale.
+    #[inline]
     #[track_caller]
     pub fn node_mut(&mut self, id: NodeId) -> &mut Node {
         if self.is_tracking_cleanup() {
-            self.note_node_mut_for_cleanup(id);
+            if let Some(parent) = self.note_node_mut_for_cleanup(id) {
+                self.mark_cleanup_dirty_cold(parent);
+            }
         }
         self.node_mut_untracked(id)
     }
@@ -132,14 +167,8 @@ impl Document {
     fn node_mut_untracked(&mut self, id: NodeId) -> &mut Node {
         match self.arena.get_mut(id) {
             Some(node) => node,
-            None => panic!("invalid or stale node ID: {id:?}"),
+            None => invalid_node_id(id),
         }
-    }
-
-    /// Replace a node's payload in place while keeping cleanup tracking in sync.
-    #[track_caller]
-    pub(crate) fn replace_node_value<T: NodeValue>(&mut self, id: NodeId, value: T) {
-        self.replace_node_data(id, data::NodeData::new(value));
     }
 
     /// Replace a node's stored payload data while keeping cleanup tracking in sync.
@@ -154,39 +183,45 @@ impl Document {
         }
     }
 
-    /// Borrow a node's payload through its owning document.
+    /// Borrow a node's payload as `T`, returning `None` on type mismatch.
     ///
     /// # Panics
-    /// Panics if the ID is invalid or stale.
+    ///
+    /// Panics if `id` is invalid or stale.
     #[inline]
     #[track_caller]
     pub fn value<T: NodeValue>(&self, id: NodeId) -> Option<&T> {
         self.node(id).cast::<T>()
     }
 
-    /// Mutably borrow a node's payload without changing its type or identity.
+    /// Mutably borrow a node's payload as `T` without changing its type or identity.
     ///
     /// # Panics
-    /// Panics if the ID is invalid or stale. It must originate from this document.
+    ///
+    /// Panics if `id` is invalid or stale.
     #[inline]
     #[track_caller]
     pub fn value_mut<T: NodeValue>(&mut self, id: NodeId) -> Option<&mut T> {
         self.node_mut(id).cast_mut::<T>()
     }
 
-    /// Return the parent of a valid node, or None for the document root.
+    /// Return the parent of a node, or `None` for the document root.
     ///
     /// # Panics
-    /// Panics if the slot is unknown or the generation is stale.
+    ///
+    /// Panics if `id` is invalid or stale.
+    #[inline]
     #[track_caller]
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
         self.node(id).parent()
     }
 
-    /// Return the ordered children of a valid node.
+    /// Return the ordered children of a node.
     ///
     /// # Panics
-    /// Panics if the slot is unknown or the generation is stale.
+    ///
+    /// Panics if `id` is invalid or stale.
+    #[inline]
     #[track_caller]
     pub fn children(&self, id: NodeId) -> &[NodeId] {
         self.node(id).children()
@@ -194,10 +229,8 @@ impl Document {
 
     /// Visit `root` and its descendants in preorder.
     ///
-    /// This reuses [`Document::events`], so traversal memory grows with nesting
-    /// depth rather than with the number of siblings. The callback receives
-    /// node IDs and cannot mutate the document during the walk; collect IDs
-    /// first, then apply structural edits after it returns.
+    /// Reuses [`Document::events`] (memory scales with nesting depth). Collect
+    /// IDs during the walk and apply structural edits afterward.
     ///
     /// ```
     /// use markdown_it::MarkdownIt;
@@ -223,16 +256,13 @@ impl Document {
         }
     }
 
-    /// Attach a detached node to a parent.
-    ///
-    /// The caller must ensure attaching would not create a cycle. Ancestor
-    /// cycles are checked only with debug assertions enabled.
+    /// Attach a detached `child` to `parent`.
     ///
     /// # Panics
     ///
-    /// Panics if either ID is invalid, `child` is not detached or is the root,
-    /// or `parent` equals `child`. Ancestor cycles panic before mutation only
-    /// with debug assertions enabled.
+    /// Panics if either ID is invalid, `child` is already attached or is the
+    /// root, or `parent` equals `child`. Ancestor cycles panic only when debug
+    /// assertions are enabled.
     #[track_caller]
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
         self.check_attachment(parent, child);
@@ -247,15 +277,14 @@ impl Document {
         self.node_mut_untracked(parent).children.push(child);
     }
 
-    /// Markdown source owned by this document, used for byte source maps.
-    ///
-    /// [`crate::MarkdownIt::parse`] stores it with NUL replaced by
-    /// U+FFFD; [`Document::new`] stores it verbatim.
-    pub fn source(&self) -> &str {
-        &self.source
+    /// Byte length of the normalized source (`0` when created with [`Document::new`]).
+    #[inline]
+    pub fn source_len(&self) -> usize {
+        self.source_len
     }
 
-    /// Detach all children, preserving their order, IDs, metadata and subtrees.
+    /// Detach all children of `parent`, preserving their order, IDs, metadata,
+    /// and subtrees.
     ///
     /// Reattach them with [`Self::push_child`] or [`Self::replace_children`],
     /// or delete them with [`Self::discard_node`].
@@ -264,8 +293,16 @@ impl Document {
     ///
     /// Panics if `parent` is invalid or stale.
     pub fn take_children(&mut self, parent: NodeId) -> Vec<NodeId> {
-        let children = std::mem::take(&mut self.node_mut_untracked(parent).children);
+        let children = std::mem::take(&mut self.node_mut_untracked(parent).children).into_vec();
         for &child in &children {
+            self.node_mut_untracked(child).parent = None;
+        }
+        children
+    }
+
+    pub(crate) fn take_children_storage(&mut self, parent: NodeId) -> NodeChildren {
+        let children = std::mem::take(&mut self.node_mut_untracked(parent).children);
+        for &child in children.as_slice() {
             self.node_mut_untracked(child).parent = None;
         }
         children
@@ -279,7 +316,8 @@ impl Document {
     }
 
     /// Attach an ordered sequence of detached children to an empty `parent`.
-    pub(crate) fn attach_children(&mut self, parent: NodeId, children: Vec<NodeId>) {
+    pub(crate) fn attach_children(&mut self, parent: NodeId, children: impl Into<NodeChildren>) {
+        let children = children.into();
         debug_assert!(
             self.children(parent).is_empty(),
             "parent must have no children"
@@ -335,6 +373,13 @@ impl Document {
     pub(crate) fn trim_unused_tail(&mut self) {
         self.arena.trim_unused_tail();
     }
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn invalid_node_id(id: NodeId) -> ! {
+    panic!("invalid or stale node ID: {id:?}")
 }
 
 #[cfg(test)]

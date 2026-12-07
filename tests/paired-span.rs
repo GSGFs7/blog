@@ -1,6 +1,5 @@
 use markdown_it::MarkdownIt;
-use markdown_it::parser::inline::helpers::paired_span::{EscapePolicy, NestingPolicy, PairOptions};
-use markdown_it::plugin::PluginSpec;
+use markdown_it::plugin::{EscapePolicy, NestingPolicy, PairOptions, PluginSpec};
 
 fn parser() -> MarkdownIt {
     #[derive(Debug)]
@@ -13,7 +12,7 @@ fn parser() -> MarkdownIt {
         .escape(EscapePolicy::Backslash)
         .nesting(NestingPolicy::SamePair);
     let plugin = PluginSpec::new("paired-spans")
-        .inline_leaf::<Literal>("literal")
+        .inline_leaf::<Literal>()
         .marker('{')
         .parse(move |cx| {
             let matched = cx.scan_pair(&literal)?;
@@ -24,7 +23,7 @@ fn parser() -> MarkdownIt {
             html.element("code").text(&value.0);
         })
         .finish()
-        .inline_container::<Container>("container")
+        .inline_container::<Container>()
         .marker('@')
         .parse(move |cx| {
             // Exercise scanning after a prefix has already moved the local cursor.
@@ -111,5 +110,30 @@ fn leaf_pair_scanning_remains_literal_while_containers_skip_inline_spans() {
     assert_eq!(
         md.render("@[[a {{]]}} b]]"),
         "<p><span>a <code>]]</code> b</span></p>\n"
+    );
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn deeply_nested_paired_containers_scan_and_parse_on_small_thread_stack() {
+    const DEPTH: usize = 256;
+    let source = format!("{}leaf{}", "@[[".repeat(DEPTH), "]]".repeat(DEPTH));
+    let html = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut md = parser();
+            md.max_nesting = DEPTH as u32 + 16;
+            md.render(&source)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        html,
+        format!(
+            "<p>{}leaf{}</p>\n",
+            "<span>".repeat(DEPTH),
+            "</span>".repeat(DEPTH)
+        )
     );
 }

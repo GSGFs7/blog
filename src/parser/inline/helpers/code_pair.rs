@@ -1,46 +1,15 @@
-//! Structure similar to `` `code span` `` with configurable markers of variable length.
+//! Internal helper for CommonMark-style variable-length literal spans (such as
+//! `` `code span` ``).
 //!
-//! It allows you to define a custom structure with variable number of markers
-//! (e.g. with `%` defined as a marker, user can write `%foo%` or `%%%foo%%%`
-//! resulting in the same node).
+//! Register a rule with [`add_with`]:
+//! - `MARKER` - marker character
+//! - `md` - parser instance
+//! - `f` - factory creating the container [`NodeId`]
 //!
-//! You add a custom structure by using [add_with] function, which takes following arguments:
-//!  - `MARKER` - marker character
-//!  - `md` - parser instance
-//!  - `f` - function that should return your custom [NodeId]
-//!
-//! Here is an example of a rule turning `%foo%` into `🦀foo🦀`:
-//!
-//! ```rust
-//! use markdown_it::parser::inline::helpers::code_pair;
-//! use markdown_it::MarkdownIt;
-//! use markdown_it::document::{NodeId, Node};
-//! use markdown_it::render::{NodeRenderer, RenderContext, Writer};
-//! #[derive(Debug)]
-//! struct Ferris;
-//! struct CustomRenderer;
-//! impl NodeRenderer<Ferris> for CustomRenderer {
-//!     fn render(&self, node: &Node, _: &Ferris, ctx: &mut RenderContext<'_>, out: &mut Writer) {
-//!         out.write_str("🦀"); ctx.render_children(node.id(), out); out.write_str("🦀");
-//!     }
-//! }
-//! let md = &mut MarkdownIt::empty();
-//! code_pair::add_with::<'%'>(md, |document, _| document.create_node(Ferris));
-//! md.add_renderer::<Ferris, _>("html", CustomRenderer);
-//! assert_eq!(md.render("hello %world%").trim(), "hello 🦀world🦀");
-//! ```
-//!
-//! This generic structure follows exact rules of code span in CommonMark:
-//!
-//! 1. Literal marker character sequence can be used inside of structure if its length
-//!    doesn't match length of the opening/closing sequence (e.g. with `%` defined
-//!    as a marker, `%%foo%bar%%` gets parsed as `a node containing "foo%bar"`).
-//!
-//! 2. Single space inside is trimmed to allow you to write `% %%foo %` to be parsed as
-//!    `a node containing "%%foo"`.
-//!
-//! If you define two structures with the same marker, only the first one will work.
-//!
+//! Matching follows CommonMark code-span rules: literal runs of `MARKER` whose
+//! length differs from the opener stay verbatim inside the body, and one pair
+//! of surrounding spaces is trimmed when the body is not all spaces. If two
+//! rules register the same marker, only the first matches.
 use crate::MarkdownIt;
 use crate::document::{Document, NodeId, Text};
 use crate::parser::inline::{InlineRule, InlineState};
@@ -53,7 +22,7 @@ struct CodePairCache<const MARKER: char> {
 #[derive(Debug)]
 struct CodePairConfig<const MARKER: char>(fn(&mut Document, usize) -> NodeId);
 
-pub fn add_with<const MARKER: char>(
+pub(crate) fn add_with<const MARKER: char>(
     md: &mut MarkdownIt,
     f: fn(&mut Document, length: usize) -> NodeId,
 ) {
@@ -67,8 +36,7 @@ pub fn add_with<const MARKER: char>(
     }
 }
 
-#[doc(hidden)]
-pub struct CodePairScanner<const MARKER: char>;
+pub(crate) struct CodePairScanner<const MARKER: char>;
 impl<const MARKER: char> InlineRule for CodePairScanner<MARKER> {
     const MARKER: char = MARKER;
     const NAMES: &'static [&'static str] = &["code_pair"];
@@ -181,8 +149,12 @@ fn scan_code_pair_bounds<const MARKER: char>(
         content_start += marker_width;
     }
 
-    let cache = inline_ext.get_or_insert_default::<CodePairCache<MARKER>>();
-    if cache.scanned && cache.max.get(marker_len).copied().unwrap_or(0) <= start {
+    if inline_ext
+        .get::<CodePairCache<MARKER>>()
+        .is_some_and(|cache| {
+            cache.scanned && cache.max.get(marker_len).copied().unwrap_or(0) <= start
+        })
+    {
         return None;
     }
 
@@ -205,7 +177,7 @@ fn scan_code_pair_bounds<const MARKER: char>(
             });
         }
 
-        let cache = inline_ext.get_mut::<CodePairCache<MARKER>>().unwrap();
+        let cache = inline_ext.get_or_insert_default::<CodePairCache<MARKER>>();
         while cache.max.len() <= closer_len {
             cache.max.push(0);
         }
@@ -215,8 +187,7 @@ fn scan_code_pair_bounds<const MARKER: char>(
     }
 
     inline_ext
-        .get_mut::<CodePairCache<MARKER>>()
-        .unwrap()
+        .get_or_insert_default::<CodePairCache<MARKER>>()
         .scanned = true;
     None
 }
@@ -268,6 +239,7 @@ mod tests {
         assert!(
             scan_code_pair_bounds::<'`'>(source, 0, source.len(), false, &mut scratch).is_none()
         );
+        assert!(scratch.contains::<CodePairCache<'`'>>());
         // The unclosed two-marker closer was cached; the marker run at its
         // start must not be reused as a shorter opener.
         assert!(
@@ -277,6 +249,10 @@ mod tests {
         assert!(
             scan_code_pair_bounds::<'`'>(source, 3, source.len(), true, &mut scratch).is_none()
         );
+
+        let mut matched_scratch = InlineRootExtSet::new();
+        assert!(scan_code_pair_bounds::<'`'>("`ok`", 0, 4, false, &mut matched_scratch).is_some());
+        assert!(matched_scratch.is_empty());
     }
 }
 

@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use crate::common::RuleMark;
 use crate::common::extset::MarkdownItExtSet;
@@ -153,30 +152,85 @@ impl MarkdownIt {
 
     /// Parse Markdown into a document by executing core rules in ruler order.
     ///
-    /// NUL is replaced with U+FFFD first, so [`Document::source`] and byte source
-    /// maps refer to the normalized text.
+    /// NUL is replaced with U+FFFD first, so byte source maps refer to the
+    /// normalized text.
+    /// Reference links and images share a budget for expanded destination and
+    /// title bytes. The limit is the normalized source length or 100,000 bytes,
+    /// whichever is greater. A reference that would exceed it is left unresolved.
     ///
     /// At low `max_nesting` values links and images may remain literal; a zero
     /// limit stops block parsing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the normalized input exceeds `u32::MAX` bytes (4 GiB), if a
+    /// line's tab-expanded indentation exceeds `i32::MAX` columns, or if the
+    /// resulting document exceeds `u32::MAX` nodes.
     pub fn parse(&self, src: &str) -> Document {
-        let source: Arc<str> = Arc::from(normalize_input(src).as_ref());
-        let mut document = Document::new(Arc::clone(&source), Root::new(Arc::clone(&source)));
+        let normalized = normalize_input(src);
+        let source = normalized.as_ref();
+        let mut document = Document::with_source_len(source.len(), Root::new());
         if self.has_rule::<EmphasisCleanup>() {
             document.start_cleanup_tracking();
         }
-        document
-            .node_mut(document.root())
-            .ext_mut()
-            .insert(self.render_options.clone());
 
         #[cfg(feature = "sourcemap")]
         document.node_mut(document.root()).set_srcmap(Some(
             crate::common::sourcemap::SourcePos::new(0, source.len()),
         ));
 
-        let mut state = CoreState::new(&source, self, &mut document);
+        let mut state = CoreState::new(source, self, &mut document);
         for rule in self.ruler.iter() {
             rule.run(&mut state);
+        }
+
+        document.trim_unused_tail();
+        document
+    }
+
+    /// Parse a single inline source string without block wrapping (no `<p>`).
+    ///
+    /// Executes inline parsing and all non-block core rules (such as emphasis
+    /// cleanup, smartquotes, linkify, typographer, and custom transforms).
+    /// NUL bytes are replaced with U+FFFD first.
+    /// Reference expansion uses the same budget as [`Self::parse`].
+    ///
+    /// ```
+    /// use markdown_it::MarkdownIt;
+    ///
+    /// let md = MarkdownIt::new();
+    /// let doc = md.parse_inline("Hello **world**!");
+    /// assert_eq!(md.render_document(&doc, "html"), "Hello <strong>world</strong>!");
+    /// ```
+    pub fn parse_inline(&self, src: &str) -> Document {
+        let normalized = normalize_input(src);
+        let source = normalized.as_ref();
+        let mut document = Document::with_source_len(source.len(), Root::new());
+        if self.has_rule::<EmphasisCleanup>() {
+            document.start_cleanup_tracking();
+        }
+
+        #[cfg(feature = "sourcemap")]
+        document.node_mut(document.root()).set_srcmap(Some(
+            crate::common::sourcemap::SourcePos::new(0, source.len()),
+        ));
+
+        if self.has_rule::<crate::parser::inline::InlineParserRule>() {
+            let (content, mapping) = normalize_inline_line_endings(source);
+
+            let pending =
+                document.create_node(crate::parser::pipeline::PendingInline { content, mapping });
+            document.push_child(document.root(), pending);
+        } else if !source.is_empty() {
+            let text = document.create_node(Text::new(source.to_owned()));
+            document.push_child(document.root(), text);
+        }
+
+        let mut state = CoreState::new(source, self, &mut document);
+        for rule in self.ruler.iter() {
+            if !rule.is_block_parser() {
+                rule.run(&mut state);
+            }
         }
 
         document.trim_unused_tail();
@@ -195,11 +249,16 @@ impl MarkdownIt {
     /// Render a document using the renderers registered for `format`
     /// (built-in: `"html"`, `"text"`, `"debug"`).
     ///
-    /// Plugins adding leaf payloads must register a renderer for each format.
+    /// Plugins adding leaf payloads (or custom containers that may be empty)
+    /// must register a renderer for each format they intend to support.
+    /// Non-empty containers without a renderer transparently render their
+    /// children; see [`RendererRegistry::render`] for exact missing-renderer
+    /// semantics.
     ///
     /// # Panics
     ///
-    /// Panics if a non-transparent leaf node has no renderer for `format`.
+    /// Panics if a non-transparent node with no children has no renderer for
+    /// `format`.
     pub fn render_document(&self, document: &Document, format: &str) -> String {
         self.renderers
             .render(document, format, &self.render_options)
@@ -209,9 +268,27 @@ impl MarkdownIt {
     ///
     /// # Panics
     ///
-    /// Panics if a leaf node has no `"html"` renderer.
+    /// Panics under the same conditions as [`Self::parse`] or if a leaf node
+    /// has no `"html"` renderer.
     pub fn render(&self, src: &str) -> String {
         self.render_document(&self.parse(src), "html")
+    }
+
+    /// Parse a single inline source string without block wrapping and render it
+    /// as HTML using [`MarkdownIt::render_options`].
+    ///
+    /// ```
+    /// use markdown_it::MarkdownIt;
+    ///
+    /// let md = MarkdownIt::new();
+    /// assert_eq!(md.render_inline("Hello **world**!"), "Hello <strong>world</strong>!");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if a leaf node has no `"html"` renderer.
+    pub fn render_inline(&self, src: &str) -> String {
+        self.render_document(&self.parse_inline(src), "html")
     }
 
     /// Register a new core rule for type `T`, returning a builder to position
@@ -220,7 +297,7 @@ impl MarkdownIt {
     /// # Panics
     ///
     /// Panics if `T` is already registered, directly or via an alias.
-    pub fn add_rule<T: CoreRule + Default>(&mut self) -> RuleBuilder<'_, CoreRuleRunner> {
+    pub fn add_rule<T: CoreRule + Default>(&mut self) -> RuleBuilder<'_> {
         self.add_rule_instance(T::default())
     }
 
@@ -231,7 +308,7 @@ impl MarkdownIt {
     /// # Panics
     ///
     /// Panics if `T` is already registered, directly or via an alias.
-    pub fn add_rule_instance<T: CoreRule>(&mut self, rule: T) -> RuleBuilder<'_, CoreRuleRunner> {
+    pub fn add_rule_instance<T: CoreRule>(&mut self, rule: T) -> RuleBuilder<'_> {
         assert!(
             !self.has_rule::<T>(),
             "core rule type is already registered: {:?}",
@@ -271,7 +348,7 @@ impl MarkdownIt {
         &mut self,
         mark: RuleMark,
         run: impl Fn(&mut CoreState<'_>) + Send + Sync + 'static,
-    ) -> RuleBuilder<'_, CoreRuleRunner> {
+    ) -> RuleBuilder<'_> {
         assert!(
             !self.ruler.contains(mark.clone()),
             "dynamic core rule mark is already registered: {mark:?}"
@@ -297,12 +374,54 @@ impl Default for MarkdownIt {
 }
 
 /// Replace NUL with U+FFFD before parsing, matching markdown-it's `normalize`.
-fn normalize_input(src: &str) -> Cow<'_, str> {
+pub(crate) fn normalize_input(src: &str) -> Cow<'_, str> {
     if src.contains('\0') {
         Cow::Owned(src.replace('\0', "\u{FFFD}"))
     } else {
         Cow::Borrowed(src)
     }
+}
+
+/// Normalize `\r\n` and standalone `\r` to `\n` for direct inline entry points
+/// that bypass the block parser's line splitter, preserving line-start byte
+/// mappings back into `src` when `sourcemap` is enabled.
+pub(crate) fn normalize_inline_line_endings(
+    src: &str,
+) -> (String, crate::parser::inline::InlineMapping) {
+    let bytes = src.as_bytes();
+    let Some(first_cr) = memchr::memchr(b'\r', bytes) else {
+        #[cfg(feature = "sourcemap")]
+        let mapping = vec![(0, 0)];
+        #[cfg(not(feature = "sourcemap"))]
+        let mapping = crate::parser::inline::InlineMapping;
+        return (src.to_owned(), mapping);
+    };
+
+    let mut content = String::with_capacity(src.len());
+    #[cfg(feature = "sourcemap")]
+    let mut mapping = vec![(0, 0)];
+    #[cfg(not(feature = "sourcemap"))]
+    let mapping = crate::parser::inline::InlineMapping;
+
+    let mut segment_start = 0;
+    let mut cursor = first_cr;
+    while cursor < bytes.len() {
+        content.push_str(&src[segment_start..cursor]);
+        content.push('\n');
+        cursor += 1;
+        if bytes.get(cursor) == Some(&b'\n') {
+            cursor += 1;
+            #[cfg(feature = "sourcemap")]
+            mapping.push((content.len(), cursor));
+        }
+        segment_start = cursor;
+        match memchr::memchr(b'\r', &bytes[segment_start..]) {
+            Some(rel) => cursor = segment_start + rel,
+            None => break,
+        }
+    }
+    content.push_str(&src[segment_start..]);
+    (content, mapping)
 }
 
 #[cfg(test)]
@@ -404,5 +523,38 @@ mod tests {
         assert!(md.has_rule::<BlockParserRule>());
         assert!(md.block.has_rule::<ParagraphScanner>());
         assert!(md.inline.has_rule::<TextScanner>());
+    }
+
+    #[test]
+    fn parse_inline_and_render_inline_skip_block_wrapping_and_run_post_inline_rules() {
+        let mut md = MarkdownIt::new();
+        crate::plugins::extra::smartquotes::add(&mut md);
+
+        assert_eq!(
+            md.render_inline("Hello **\"world\"**!"),
+            "Hello <strong>\u{201c}world\u{201d}</strong>!"
+        );
+        assert_eq!(md.render_inline(""), "");
+        assert_eq!(md.render_inline("a\0b"), "a\u{FFFD}b");
+        assert_eq!(md.render_inline("a  \nb"), "a<br>\nb");
+        assert_eq!(md.render_inline("a  \r\nb"), "a<br>\nb");
+        assert_eq!(md.render_inline("a  \rb"), "a<br>\nb");
+
+        #[cfg(feature = "sourcemap")]
+        {
+            let source = "a  \r\n**b**";
+            let doc = md.parse_inline(source);
+            let children = doc.children(doc.root());
+            let strong = children
+                .iter()
+                .copied()
+                .find(|&id| {
+                    doc.node(id)
+                        .is::<crate::plugins::cmark::inline::emphasis::Strong>()
+                })
+                .expect("expected Strong node");
+            let (start, end) = doc.node(strong).srcmap().unwrap().get_byte_offsets();
+            assert_eq!(&source[start..end], "**b**");
+        }
     }
 }

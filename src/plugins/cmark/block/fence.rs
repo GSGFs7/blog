@@ -10,10 +10,13 @@ use crate::parser::block::{BlockRule, BlockState};
 use crate::render::{
     NodeRenderer,
     RenderContext,
+    write_html_attrs_with,
     write_html_close,
     write_html_open,
     write_html_text,
 };
+
+pub(crate) const DEFAULT_LANG_PREFIX: &str = "language-";
 
 #[derive(Debug)]
 pub struct CodeFence {
@@ -24,8 +27,6 @@ pub struct CodeFence {
     /// Number of marker characters.
     pub marker_len: usize,
     content: String,
-    /// Class prefix prepended to the language name.
-    pub lang_prefix: String,
 }
 
 impl CodeFence {
@@ -35,14 +36,12 @@ impl CodeFence {
         marker: char,
         marker_len: usize,
         content: impl Into<String>,
-        lang_prefix: impl Into<String>,
     ) -> Self {
         Self {
             info: info.into(),
             marker,
             marker_len,
             content: content.into(),
-            lang_prefix: lang_prefix.into(),
         }
     }
 
@@ -72,23 +71,48 @@ impl NodeRenderer<CodeFence> for CodeFenceRenderer {
             .split(is_js_whitespace)
             .find(|part| !part.is_empty())
             .unwrap_or("");
-        let mut attrs = node.attrs().clone();
-        let lang_prefix = context
-            .options()
-            .lang_prefix
-            .as_deref()
-            .unwrap_or(&fence.lang_prefix);
-        if !lang_name.is_empty() {
-            attrs.push(("class".into(), format!("{lang_prefix}{lang_name}")));
+        let attrs = node.attrs();
+
+        if lang_name.is_empty() {
+            write_html_open(output, "pre", &[]);
+            write_html_open(output, "code", attrs);
+        } else {
+            let lang_prefix = context
+                .options()
+                .lang_prefix
+                .as_deref()
+                .unwrap_or(DEFAULT_LANG_PREFIX);
+            if attrs.is_empty() {
+                output.write_str("<pre><code class=\"");
+                output.write_escaped_html(lang_prefix);
+                output.write_escaped_html(lang_name);
+                output.write_str("\">");
+            } else {
+                render_code_fence_open_with_attrs(output, attrs, lang_prefix, lang_name);
+            }
         }
 
-        write_html_open(output, "pre", &[]);
-        write_html_open(output, "code", &attrs);
         write_html_text(output, &fence.content);
         write_html_close(output, "code");
         write_html_close(output, "pre");
         context.cr(output);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn render_code_fence_open_with_attrs(
+    output: &mut crate::render::Writer,
+    attrs: &[crate::document::HtmlAttribute],
+    lang_prefix: &str,
+    lang_name: &str,
+) {
+    let mut class_value = String::with_capacity(lang_prefix.len() + lang_name.len());
+    class_value.push_str(lang_prefix);
+    class_value.push_str(lang_name);
+    output.write_str("<pre><code");
+    write_html_attrs_with(output, attrs, &[("class", &class_value)]);
+    output.write_char('>');
 }
 
 struct CodeFenceTextRenderer;
@@ -107,22 +131,15 @@ impl NodeRenderer<CodeFence> for CodeFenceTextRenderer {
     }
 }
 
-#[derive(Debug, Clone)]
-struct FenceSettings(String);
-impl Default for FenceSettings {
-    fn default() -> Self {
-        Self("language-".to_string())
-    }
-}
-
 pub fn add(md: &mut MarkdownIt) {
     md.block.add_rule::<FenceScanner>();
     md.add_renderer::<CodeFence, _>("html", CodeFenceRenderer);
     md.add_renderer::<CodeFence, _>("text", CodeFenceTextRenderer);
 }
 
+/// Set the default CSS class prefix for fenced code blocks on [`MarkdownIt::render_options`].
 pub fn set_lang_prefix(md: &mut MarkdownIt, lang_prefix: impl Into<String>) {
-    md.ext.insert(FenceSettings(lang_prefix.into()));
+    md.render_options.lang_prefix = Some(lang_prefix.into());
 }
 
 #[doc(hidden)]
@@ -239,21 +256,13 @@ impl BlockRule for FenceScanner {
 
         // If a fence has heading spaces, they should be removed from its inner block
         let indent = state.line_offsets[state.line].indent_nonspace;
-        let keep_last_lf = state.line_offsets[next_line - 1].line_end < state.src.len();
+        let keep_last_lf = state.line_offsets[next_line - 1].line_end() < state.src.len();
         let (content, _) =
             state.get_lines(state.line + 1, next_line, indent as usize, keep_last_lf);
 
-        let lang_prefix = state
-            .md
-            .ext
-            .get::<FenceSettings>()
-            .cloned()
-            .unwrap_or_default()
-            .0;
-        let node =
-            state
-                .document
-                .create_node(CodeFence::new(params, marker, len, content, lang_prefix));
+        let node = state
+            .document
+            .create_node(CodeFence::new(params, marker, len, content));
         Some((
             Some(node),
             next_line - state.line + if have_end_marker { 1 } else { 0 },
@@ -361,5 +370,27 @@ mod tests {
         ] {
             assert_eq!(md.render(source), expected, "{source:?}");
         }
+    }
+
+    #[test]
+    fn code_fence_renderer_merges_existing_attrs_and_escapes_language() {
+        let md = crate::MarkdownIt::new();
+        let mut doc = md.parse("```a\"&<b\ncode\n```");
+        let fence_id = doc.children(doc.root())[0];
+        assert_eq!(
+            md.render_document(&doc, "html"),
+            "<pre><code class=\"language-a&quot;&amp;&lt;b\">code\n</code></pre>\n"
+        );
+
+        doc.node_mut(fence_id).attrs_mut().extend([
+            ("id".into(), "blk".into()),
+            ("class".into(), "custom".into()),
+        ]);
+        assert_eq!(
+            md.render_document(&doc, "html"),
+            "<pre><code id=\"blk\" class=\"custom language-a&quot;&amp;&lt;b\">code\n</code></pre>\n"
+        );
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<super::CodeFence>(), 64);
     }
 }

@@ -19,35 +19,13 @@ use crate::document::{Document, NodeValue};
 #[derive(Debug, Default)]
 struct InstalledPlugins(HashMap<String, HashSet<String>>);
 
-/// A plugin assembled from syntax rules, transforms and optional dependencies.
+/// A plugin assembled from syntax rules, transforms, and optional dependencies.
 ///
-/// Rule names are local to the plugin; see the [module documentation](crate::plugin)
-/// for identity and ordering semantics.
-///
-/// ```
-/// use markdown_it::MarkdownIt;
-/// use markdown_it::plugin::PluginSpec;
-///
-/// #[derive(Debug)]
-/// struct Tag(String);
-///
-/// let plugin = PluginSpec::new("tag")
-///     .inline_leaf::<Tag>("tag")
-///     .marker('@')
-///     .parse(|cx| {
-///         if !cx.consume("@") {
-///             return None;
-///         }
-///         Some(Tag("x".into()))
-///     })
-///     .render_html(|tag, html| {
-///         html.element("code").text(&tag.0);
-///     })
-///     .finish();
-///
-/// let md = MarkdownIt::builder().plugin(plugin).build();
-/// assert_eq!(md.render("@"), "<p><code>x</code></p>\n");
-/// ```
+/// Syntax rules are unnamed by default (with an optional `.name(...)` for
+/// diagnostics), and explicit rule names are local to the plugin. Builder
+/// methods enforce required callbacks at compile time before `.finish()` is
+/// available. See the [module documentation](crate::plugin) for an overview,
+/// renderer override rules, and ordering semantics.
 pub struct PluginSpec {
     name: String,
     installers: Vec<Box<dyn PluginInstaller>>,
@@ -83,12 +61,9 @@ impl PluginSpec {
         }
     }
 
-    /// Start an inline leaf belonging to this plugin.
+    /// Start an inline leaf rule (self-contained inline construct without parsed children).
     ///
-    /// Call `.parse(...)` and register a renderer with `.render_html(...)`,
-    /// `.render_text(...)` or `.render_with(format, renderer)`, then `.finish()`
-    /// to return to this specification. Multiple leaves can be added this way;
-    /// their rule names must be unique within the plugin.
+    /// Configure a parser and renderer on [`InlineLeafBuilder`], then call `.finish()`.
     ///
     /// ```
     /// use markdown_it::MarkdownIt;
@@ -98,7 +73,7 @@ impl PluginSpec {
     /// struct Emoji;
     ///
     /// let emoji = PluginSpec::new("emoji")
-    ///     .inline_leaf::<Emoji>("shortcode")
+    ///     .inline_leaf::<Emoji>()
     ///     .marker(':')
     ///     .parse(|cx| cx.consume(":rocket:").then_some(Emoji))
     ///     .render_html(|_, html| {
@@ -108,129 +83,68 @@ impl PluginSpec {
     /// let md = MarkdownIt::builder().plugin(emoji).build();
     /// assert_eq!(md.render(":rocket:"), "<p><span class=\"emoji\">🚀</span></p>\n");
     /// ```
-    ///
-    /// Missing callbacks are rejected at compile time:
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Emoji;
-    ///
-    /// PluginSpec::new("emoji")
-    ///     .inline_leaf::<Emoji>("shortcode")
-    ///     .parse(|cx| cx.consume(":rocket:").then_some(Emoji))
-    ///     .finish(); // no renderer
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Emoji;
-    ///
-    /// PluginSpec::new("emoji")
-    ///     .inline_leaf::<Emoji>("shortcode")
-    ///     .render_html(|_, html| { html.text("🚀"); })
-    ///     .finish(); // no parser
-    /// ```
-    pub fn inline_leaf<T: NodeValue>(self, rule: impl Into<String>) -> InlineLeafBuilder<T> {
-        InlineLeafBuilder::new(self, rule.into())
+    pub fn inline_leaf<T: NodeValue>(self) -> InlineLeafBuilder<T> {
+        InlineLeafBuilder::new(self)
     }
 
-    /// Start an inline container belonging to this plugin.
+    /// Start an inline container rule whose parser records zero or more
+    /// independently parsed [`InlineContainerPart`](crate::plugin::InlineContainerPart)
+    /// ranges via [`InlineContainerState`](crate::plugin::InlineContainerState).
     ///
-    /// The parser returns a payload and records zero or more parts as
-    /// independent inline children. Use
-    /// [`InlineContainerState`](crate::plugin::InlineContainerState) for cursor
-    /// and part-recording methods; each recorded range becomes an
-    /// [`InlineContainerPart`](crate::plugin::InlineContainerPart). Call
-    /// `.parse(...)`, register a renderer with `.html_tag(...)`,
-    /// `.render_html(...)`, `.render_text(...)`, or `.render_with(...)`, then
-    /// `.finish()`. See [`InlineContainerBuilder::parse`] for a multi-part
-    /// example.
+    /// ```
+    /// use markdown_it::MarkdownIt;
+    /// use markdown_it::plugin::{PairOptions, PluginSpec};
+    ///
+    /// #[derive(Debug)]
+    /// struct Boxed;
+    ///
+    /// let options = PairOptions::new("[[", "]]");
+    /// let boxed = PluginSpec::new("boxed")
+    ///     .inline_container::<Boxed>()
+    ///     .marker('[')
+    ///     .parse(move |cx| {
+    ///         cx.consume_part(&options)?;
+    ///         Some(Boxed)
+    ///     })
+    ///     .html_tag("span")
+    ///     .finish();
+    /// let md = MarkdownIt::builder().plugin(boxed).build();
+    /// assert_eq!(md.render("[[*hi*]]"), "<p><span><em>hi</em></span></p>\n");
+    /// ```
+    ///
+    /// See [`InlineContainerBuilder::parse`] for a multi-part example.
+    pub fn inline_container<T: NodeValue>(self) -> InlineContainerBuilder<T> {
+        InlineContainerBuilder::new(self)
+    }
+
+    /// Start an emphasis-style inline pair rule reusing the emphasis delimiter
+    /// scanner and matching algorithm.
     ///
     /// ```
     /// use markdown_it::MarkdownIt;
     /// use markdown_it::plugin::PluginSpec;
     ///
     /// #[derive(Debug)]
-    /// struct Span;
+    /// struct Mark;
     ///
-    /// let span = PluginSpec::new("span")
-    ///     .inline_container::<Span>("span")
-    ///     .marker('{')
-    ///     .parse(|cx| {
-    ///         let source = cx.source();
-    ///         if !source.starts_with('{') {
-    ///             return None;
-    ///         }
-    ///
-    ///         let end = source.find('}')?;
-    ///         cx.part(1..end); // mark as a content part
-    ///         cx.advance_bytes(end + 1); // advance cursor
-    ///         Some(Span)
-    ///     })
-    ///     .render_html(|_, html| {
-    ///         let children = html.render_children();
-    ///         html.element("span")
-    ///             .attr("data-kind", "note")
-    ///             .raw(children);
-    ///     })
+    /// let highlight = PluginSpec::new("highlight")
+    ///     .inline_pair::<Mark>()
+    ///     .delimiter::<'=', 2, true>()
+    ///     .value(|| Mark)
+    ///     .html_tag("mark")
     ///     .finish();
     ///
-    /// let md = MarkdownIt::builder().plugin(span).build();
-    /// assert_eq!(
-    ///     md.render("{*hi*}"),
-    ///     "<p><span data-kind=\"note\"><em>hi</em></span></p>\n"
-    /// );
+    /// let md = MarkdownIt::builder().plugin(highlight).build();
+    /// assert_eq!(md.render("a ==marked== b"), "<p>a <mark>marked</mark> b</p>\n");
     /// ```
-    ///
-    /// `find('}')` is only a simple scanner: it does not handle nested pairs,
-    /// code spans, or escapes. Use `PairOptions` or a low-level rule for those.
-    ///
-    /// Missing callbacks are rejected:
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Span;
-    ///
-    /// PluginSpec::new("span")
-    ///     .inline_container::<Span>("span")
-    ///     .parse(|cx| {
-    ///         cx.advance_bytes(1);
-    ///         Some(Span)
-    ///     })
-    ///     .finish(); // no renderer
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Span;
-    ///
-    /// PluginSpec::new("span")
-    ///     .inline_container::<Span>("span")
-    ///     .html_tag("span")
-    ///     .finish(); // no parser
-    /// ```
-    pub fn inline_container<T: NodeValue>(
-        self,
-        rule: impl Into<String>,
-    ) -> InlineContainerBuilder<T> {
-        InlineContainerBuilder::new(self, rule.into())
+    pub fn inline_pair<T: NodeValue>(self) -> InlinePairBuilder<T> {
+        InlinePairBuilder::new(self)
     }
 
-    /// Start a block leaf belonging to this plugin.
+    /// Start a block leaf rule that consumes source lines and emits one node.
     ///
-    /// A block leaf parses source lines, emits one payload node, and renders
-    /// its own output. Call `.parse(...)` and register a renderer with
-    /// `.render_html(...)`, `.render_text(...)` or `.render_with(format, renderer)`,
-    /// then `.finish()`. Use [`BlockLeafBuilder::interrupts_paragraph`] if it may
-    /// start without a preceding blank line.
+    /// Use [`BlockLeafBuilder::interrupts_paragraph`] if it may start without a
+    /// preceding blank line.
     ///
     /// ```
     /// use markdown_it::MarkdownIt;
@@ -240,7 +154,7 @@ impl PluginSpec {
     /// struct Notice(String);
     ///
     /// let notice = PluginSpec::new("notice")
-    ///     .block_leaf::<Notice>("notice")
+    ///     .block_leaf::<Notice>()
     ///     .interrupts_paragraph(true)
     ///     .parse(|cx| {
     ///         let text = cx.line(0)?.strip_prefix("!!! ")?.to_owned();
@@ -258,73 +172,36 @@ impl PluginSpec {
     ///     "<p>before</p>\n<aside class=\"notice\">hello</aside>\n<p>after</p>\n"
     /// );
     /// ```
-    ///
-    /// Missing callbacks are rejected at compile time:
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Notice(String);
-    ///
-    /// PluginSpec::new("notice")
-    ///     .block_leaf::<Notice>("notice")
-    ///     .parse(|cx| {
-    ///         cx.advance_lines(1);
-    ///         Some(Notice(String::new()))
-    ///     })
-    ///     .finish(); // no renderer
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Notice(String);
-    ///
-    /// PluginSpec::new("notice")
-    ///     .block_leaf::<Notice>("notice")
-    ///     .render_html(|_, html| { html.text("notice"); })
-    ///     .finish(); // no parser
-    /// ```
-    pub fn block_leaf<T: NodeValue>(self, rule: impl Into<String>) -> BlockLeafBuilder<T> {
-        BlockLeafBuilder::new(self, rule.into())
+    pub fn block_leaf<T: NodeValue>(self) -> BlockLeafBuilder<T> {
+        BlockLeafBuilder::new(self)
     }
 
-    /// Start a fenced block container belonging to this plugin.
+    /// Start a fenced block container whose body is a contiguous line range
+    /// parsed as nested block markup.
     ///
-    /// A container parses a fixed opening region, then parses its body as
-    /// nested block markup and attaches the resulting nodes to a payload node.
-    /// This high-level form handles fences whose body is a contiguous line
-    /// range without rewriting each line's prefix. Containers that strip a
-    /// per-line prefix, such as blockquotes, still require a low-level
-    /// [`BlockRule`](crate::parser::block::BlockRule).
-    ///
-    /// Call `.parse(...)` and register a renderer with `.html_tag(...)`,
-    /// `.render_html(...)`, `.render_text(...)` or `.render_with(...)`, then
-    /// `.finish()`. Use [`BlockContainerBuilder::interrupts_paragraph`] if the
-    /// opening marker may start without a preceding blank line.
+    /// Containers that strip a per-line prefix (such as blockquotes) require a
+    /// low-level [`BlockRule`](crate::parser::block::BlockRule). Use
+    /// [`BlockContainerBuilder::interrupts_paragraph`] if the opening marker
+    /// may start without a preceding blank line.
     ///
     /// ```
     /// use markdown_it::MarkdownIt;
-    /// use markdown_it::plugin::{BlockContainerParse, PluginSpec};
+    /// use markdown_it::plugin::PluginSpec;
     ///
     /// #[derive(Debug)]
     /// struct Spoiler;
     ///
     /// let spoiler = PluginSpec::new("spoiler")
-    ///     .block_container::<Spoiler>("spoiler")
+    ///     .block_container::<Spoiler>()
     ///     .parse(|cx| {
     ///         if cx.line(0)? != "%%%" {
     ///             return None;
     ///         }
     ///
-    ///         // find the close tag from remaining lines
     ///         let close = (1..cx.remaining_lines())
     ///             .find(|&line| cx.line(line) == Some("%%%"))?;
-    ///
-    ///         // return payload and layout
-    ///         Some(BlockContainerParse::new(Spoiler).closed_at(close))
+    ///         cx.closed_at(close);
+    ///         Some(Spoiler)
     ///     })
     ///     .html_tag("details")
     ///     .finish();
@@ -335,97 +212,8 @@ impl PluginSpec {
     ///     "<details>\n<p>body <em>here</em></p>\n</details>\n<p>after</p>\n"
     /// );
     /// ```
-    ///
-    /// Missing callbacks are rejected at compile time:
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::{BlockContainerParse, PluginSpec};
-    ///
-    /// #[derive(Debug)]
-    /// struct Admonition;
-    ///
-    /// PluginSpec::new("admonition")
-    ///     .block_container::<Admonition>("admonition")
-    ///     .parse(|_| Some(BlockContainerParse::new(Admonition)))
-    ///     .finish(); // no renderer
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Admonition;
-    ///
-    /// PluginSpec::new("admonition")
-    ///     .block_container::<Admonition>("admonition")
-    ///     .html_tag("div")
-    ///     .finish(); // no parser
-    /// ```
-    pub fn block_container<T: NodeValue>(
-        self,
-        rule: impl Into<String>,
-    ) -> BlockContainerBuilder<T> {
-        BlockContainerBuilder::new(self, rule.into())
-    }
-
-    /// Start an emphasis-style inline pair belonging to this plugin.
-    ///
-    /// Pairs reuse the emphasis delimiter scanner and matching algorithm to
-    /// create nodes with parsed inline children. Call
-    /// [`delimiter`](InlinePairBuilder::delimiter),
-    /// [`value`](InlinePairBuilder::value) and
-    /// register a renderer with [`html_tag`](InlinePairBuilder::html_tag) or
-    /// [`render_with`](InlinePairBuilder::render_with), then `.finish()`.
-    ///
-    /// ```
-    /// use markdown_it::MarkdownIt;
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Mark;
-    ///
-    /// let highlight = PluginSpec::new("highlight")
-    ///     .inline_pair::<Mark>("highlight")
-    ///     .delimiter::<'=', 2, true>()
-    ///     .value(|| Mark)
-    ///     .html_tag("mark")
-    ///     .finish();
-    ///
-    /// let md = MarkdownIt::builder().plugin(highlight).build();
-    /// assert_eq!(md.render("a ==marked== b"), "<p>a <mark>marked</mark> b</p>\n");
-    /// ```
-    ///
-    /// A delimiter must be selected before finishing the pair:
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Mark;
-    ///
-    /// PluginSpec::new("highlight")
-    ///     .inline_pair::<Mark>("highlight")
-    ///     .value(|| Mark)
-    ///     .html_tag("mark")
-    ///     .finish();
-    /// ```
-    ///
-    /// A renderer must also be registered:
-    ///
-    /// ```compile_fail
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Mark;
-    ///
-    /// PluginSpec::new("highlight")
-    ///     .inline_pair::<Mark>("highlight")
-    ///     .delimiter::<'=', 2, true>()
-    ///     .value(|| Mark)
-    ///     .finish();
-    /// ```
-    pub fn inline_pair<T: NodeValue>(self, rule: impl Into<String>) -> InlinePairBuilder<T> {
-        InlinePairBuilder::new(self, rule.into())
+    pub fn block_container<T: NodeValue>(self) -> BlockContainerBuilder<T> {
+        BlockContainerBuilder::new(self)
     }
 
     /// Register a document rewrite that runs after inline parsing.
@@ -493,48 +281,27 @@ impl PluginSpec {
         }))
     }
 
-    /// Name used for duplicate-plugin diagnostics.
-    ///
-    /// ```rust
-    /// use markdown_it::MarkdownIt;
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// let plugin = PluginSpec::custom("limit", |md| {
-    ///     md.max_nesting = 7;
-    /// });
-    ///
-    /// assert_eq!(plugin.name(), "limit");
-    /// ```
+    /// Plugin name, used for ordering constraints and duplicate-plugin diagnostics.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Order this plugin before `plugin` when that plugin is present.
-    ///
-    /// This only adds an ordering constraint; use [`require`](Self::require) to
-    /// make the target mandatory. It affects installation order and the match
-    /// order of rules sharing a marker, but does not override low-level
-    /// `before`/`after`.
+    /// Order this plugin before `plugin` if present (soft constraint; does not
+    /// require `plugin` or override low-level `before`/`after`).
     pub fn before(mut self, plugin: impl Into<String>) -> Self {
         self.before.push(plugin.into());
         self
     }
 
-    /// Install after another high-level plugin when that plugin is present.
-    ///
-    /// The target may be another plugin in this build or an already installed
-    /// plugin. This only adds an ordering constraint; use
-    /// [`require`](Self::require) to make the target mandatory.
+    /// Order this plugin after `plugin` if present (whether in this build or
+    /// already installed; soft constraint).
     pub fn after(mut self, plugin: impl Into<String>) -> Self {
         self.after.push(plugin.into());
         self
     }
 
-    /// Require another high-level plugin or group to exist.
-    ///
-    /// Unlike [`before`](Self::before) and [`after`](Self::after), this fails
-    /// installation when the target is neither already installed nor part of
-    /// the current installation batch. It does not add an ordering constraint.
+    /// Require `plugin` (or group) to be already installed or in this batch.
+    /// Does not imply an ordering constraint.
     pub fn require(mut self, plugin: impl Into<String>) -> Self {
         self.require.push(plugin.into());
         self
@@ -559,6 +326,21 @@ impl PluginSpec {
             self.children.push(child);
         }
         self
+    }
+
+    /// Validate and install this plugin into an existing parser.
+    ///
+    /// Validation happens before anything is installed; rule chains are
+    /// compiled before this method returns.
+    ///
+    /// # Panics
+    ///
+    /// Panics before registration on an invalid specification, missing or
+    /// cyclic dependency, or duplicate plugin. A custom installer with an
+    /// invalid low-level rule chain panics after installation, leaving the
+    /// parser partially modified; discard it in that case.
+    pub fn install(self, md: &mut MarkdownIt) {
+        install_plugins(md, self.expand());
     }
 
     pub(super) fn with_installer(mut self, installer: Box<dyn PluginInstaller>) -> Self {
@@ -614,28 +396,15 @@ impl PluginSpec {
         let mut rules = HashSet::new();
         for installer in &self.installers {
             installer.validate();
-            assert!(
-                rules.insert(installer.name()),
-                "plugin {:?} rule {:?} was added more than once",
-                self.name,
-                installer.name()
-            );
+            if let Some(rule) = installer.name() {
+                assert!(
+                    rules.insert(rule),
+                    "plugin {:?} rule {:?} was added more than once",
+                    self.name,
+                    rule
+                );
+            }
         }
-    }
-
-    /// Validate and install this plugin into an existing parser.
-    ///
-    /// Validation happens before anything is installed; rule chains are
-    /// compiled before this method returns.
-    ///
-    /// # Panics
-    ///
-    /// Panics before registration on an invalid specification, missing or
-    /// cyclic dependency, or duplicate plugin. A custom installer with an
-    /// invalid low-level rule chain panics after installation, leaving the
-    /// parser partially modified; discard it in that case.
-    pub fn install(self, md: &mut MarkdownIt) {
-        install_plugins(md, self.expand());
     }
 
     fn install_validated(self, md: &mut MarkdownIt) {
@@ -648,20 +417,31 @@ impl PluginSpec {
             ..
         } = self;
 
-        let context = PluginInstallContext {
+        let rules = installers
+            .iter()
+            .filter_map(|installer| installer.name().map(str::to_owned))
+            .collect();
+        let rule_count = installers.len();
+        for (index, installer) in installers.into_iter().enumerate() {
+            let context = PluginInstallContext {
+                name: &name,
+                before: &before,
+                after: &after,
+                groups: &groups,
+                index,
+                rule_count,
+            };
+            installer.install(md, &context);
+        }
+        let anchor_context = PluginInstallContext {
             name: &name,
             before: &before,
             after: &after,
             groups: &groups,
+            index: 0,
+            rule_count,
         };
-        let rules = installers
-            .iter()
-            .map(|installer| installer.name().to_owned())
-            .collect();
-        for installer in installers {
-            installer.install(md, &context);
-        }
-        super::transform::install_ordering_anchor(md, &context);
+        super::transform::install_ordering_anchor(md, &anchor_context);
         md.ext
             .get_or_insert_default::<InstalledPlugins>()
             .0
@@ -686,10 +466,31 @@ pub(super) struct PluginInstallContext<'a> {
     pub before: &'a [String],
     pub after: &'a [String],
     pub groups: &'a [String],
+    pub index: usize,
+    pub rule_count: usize,
+}
+
+impl PluginInstallContext<'_> {
+    /// Internal rule mark for an inline syntax rule.
+    pub(super) fn inline_rule_mark(&self, rule: Option<&str>) -> crate::common::RuleMark {
+        match rule {
+            Some(rule) => super::identity::rule_mark("inline", self.name, rule),
+            None => super::identity::unnamed_rule_mark("inline", self.name, self.index),
+        }
+    }
+
+    /// Human-readable label for runtime diagnostics of one rule.
+    pub(super) fn rule_label(&self, rule: Option<&str>) -> String {
+        match rule {
+            Some(rule) => format!("{}:{rule}", self.name),
+            None if self.rule_count <= 1 => self.name.to_owned(),
+            None => format!("{}#{}", self.name, self.index),
+        }
+    }
 }
 
 pub(super) trait PluginInstaller: Send {
-    fn name(&self) -> &str;
+    fn name(&self) -> Option<&str>;
     fn validate(&self);
     fn validate_registration(&self, _md: &MarkdownIt, _context: &mut RegistrationContext) {}
     fn install(self: Box<Self>, md: &mut MarkdownIt, context: &PluginInstallContext<'_>);
@@ -703,8 +504,8 @@ struct FnInstaller {
 }
 
 impl PluginInstaller for FnInstaller {
-    fn name(&self) -> &str {
-        &self.name
+    fn name(&self) -> Option<&str> {
+        Some(&self.name)
     }
 
     fn validate(&self) {
@@ -795,23 +596,28 @@ mod tests {
         struct Static;
 
         let syntax = PluginSpec::new("syntax")
-            .inline_leaf::<Item>("inline-leaf")
+            .inline_leaf::<Item>()
+            .name("inline-leaf")
             .parse(|_| None)
             .render_text(|_, _| {})
             .finish()
-            .inline_container::<Item>("inline-container")
+            .inline_container::<Item>()
+            .name("inline-container")
             .parse(|_| None)
             .render_text(|_, _| {})
             .finish()
-            .block_leaf::<Item>("block-leaf")
+            .block_leaf::<Item>()
+            .name("block-leaf")
             .parse(|_| None)
             .render_text(|_, _| {})
             .finish()
-            .block_container::<Item>("block-container")
+            .block_container::<Item>()
+            .name("block-container")
             .parse(|_| None)
             .render_text(|_, _| {})
             .finish()
-            .inline_pair::<Item>("pair")
+            .inline_pair::<Item>()
+            .name("pair")
             .delimiter::<'|', 2, true>()
             .value(|| Item)
             .render_text(|_, _| {})
@@ -821,7 +627,8 @@ mod tests {
             .with(syntax)
             .with(
                 PluginSpec::new("static")
-                    .inline_leaf::<Static>("static")
+                    .inline_leaf::<Static>()
+                    .name("static")
                     .parse(|_| None)
                     .render_html(|_, _| {})
                     .finish(),

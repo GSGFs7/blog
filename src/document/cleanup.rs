@@ -1,14 +1,11 @@
-//! Dirty-parent tracking for temporary inline fragment cleanup.
+//! Dirty-parent tracking for inline text fragment cleanup.
 //!
-//! `Document` records parent nodes that may contain unresolved temporary
-//! fragments (such as emphasis delimiter runs), empty `Text` nodes, or
+//! `Document` records parent nodes that may contain empty `Text` nodes or
 //! adjacent `Text` siblings so fragment cleanup can skip untouched subtrees.
 
-use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
-use super::{Document, NodeId, NodeValue, StructuralEvent, Text};
-use crate::parser::inline::helpers::emph_pair::EmphMarker;
+use super::{Document, NodeId, StructuralEvent};
 
 /// Lightweight classification stored in `NodeData`'s padding bytes to avoid
 /// `TypeId` and vtable downcasts when attaching ordinary nodes.
@@ -18,29 +15,9 @@ pub(super) enum FragmentState {
     Other = 0,
     NonEmptyText = 1,
     EmptyOrEditedText = 2,
-    Fragment = 3,
 }
 
 impl FragmentState {
-    /// Classify a freshly constructed payload with type checks that can constant-fold.
-    #[inline]
-    pub(super) fn from_value<T: NodeValue>(value: &T) -> Self {
-        if TypeId::of::<T>() == TypeId::of::<Text>() {
-            let text = (value as &dyn Any)
-                .downcast_ref::<Text>()
-                .expect("checked Text TypeId");
-            if text.as_str().is_empty() {
-                Self::EmptyOrEditedText
-            } else {
-                Self::NonEmptyText
-            }
-        } else if TypeId::of::<T>() == TypeId::of::<EmphMarker>() {
-            Self::Fragment
-        } else {
-            Self::Other
-        }
-    }
-
     #[inline]
     pub(super) fn is_text_kind(self) -> bool {
         matches!(self, Self::NonEmptyText | Self::EmptyOrEditedText)
@@ -60,7 +37,7 @@ impl FragmentState {
                 *prev_is_text = true;
                 adjacent
             }
-            Self::EmptyOrEditedText | Self::Fragment => true,
+            Self::EmptyOrEditedText => true,
         }
     }
 }
@@ -84,22 +61,15 @@ impl Document {
     /// `attrs_mut`, `ext_mut`) keep `NonEmptyText`.
     #[inline]
     #[track_caller]
-    pub(super) fn note_node_mut_for_cleanup(&mut self, id: NodeId) {
-        let attached_text_parent = match self.arena.get_mut(id) {
-            Some(node) if node.data.is_text_kind() => {
-                if let Some(parent) = node.parent {
-                    node.data.fragment_state = FragmentState::EmptyOrEditedText;
-                    Some(parent)
-                } else {
-                    None
-                }
-            }
-            Some(_) => None,
-            None => panic!("invalid or stale node ID: {id:?}"),
-        };
-        if let Some(parent) = attached_text_parent {
-            self.mark_cleanup_dirty_cold(parent);
+    pub(super) fn note_node_mut_for_cleanup(&mut self, id: NodeId) -> Option<NodeId> {
+        let node = self.node_mut_untracked(id);
+        if node.data.is_text_kind()
+            && let Some(parent) = node.parent
+        {
+            node.data.fragment_state = FragmentState::EmptyOrEditedText;
+            return Some(parent);
         }
+        None
     }
 
     /// Update dirty-parent tracking just before appending a child with `child_state`.
@@ -187,7 +157,8 @@ impl Document {
     }
 
     #[cold]
-    fn mark_cleanup_dirty_cold(&mut self, parent: NodeId) {
+    #[inline(never)]
+    pub(super) fn mark_cleanup_dirty_cold(&mut self, parent: NodeId) {
         self.mark_cleanup_dirty(parent);
     }
 

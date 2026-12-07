@@ -1,53 +1,30 @@
-//! Directive syntax.
+//! Directive syntax: text (`:name{k=v}`), leaf (`::name{k=v}`), and container
+//! (`:::name{k=v}\n...\n:::`).
 //!
-//! Supports text directives (`:name{key=value}`),
-//! leaf directives (`::name{key=value}`),
-//! and container directives:
-//!
-//! ```markdown
-//! :::name{key=value}
-//! content
-//! :::
-//! ```
-//!
-//! By default, text directives render to `<span class="directive name">`,
-//! while leaf and container directives render to `<div class="directive name">`.
-//! Parsed attributes are appended to the rendered HTML element.
-//!
-//! Custom renderers registered with [`add_render`] are matched by directive
-//! kind and name and receive the parsed attributes and node.
+//! By default, text directives render as `<span class="directive name">` and block
+//! directives as `<div class="directive name">` with parsed attributes appended.
+//! Use [`add_render`] to register custom renderers by kind and name.
 //!
 //! # Security
 //!
-//! This plugin does not sanitize directive attributes. Attribute names and
-//! values are copied to the rendered HTML element after HTML escaping. Event
-//! handlers, CSS, URLs, and other active attributes are not validated.
-//!
-//! Enable this plugin only for trusted input, or sanitize the final HTML with
-//! a policy appropriate for your application. Custom renderers have the same
-//! trust boundary: use [`DirectiveRenderer::text`] for user-provided text, validate
-//! URL-bearing attributes separately, and reserve [`DirectiveRenderer::text_raw`] for
-//! trusted HTML.
+//! Directive attributes are HTML-escaped, not sanitized (event handlers, CSS,
+//! URLs, etc. are not validated). Enable only for trusted input or sanitize the
+//! rendered HTML. In custom renderers, use [`DirectiveRenderer::text`] for
+//! untrusted text, validate URL attributes, and reserve
+//! [`DirectiveRenderer::text_raw`] for trusted HTML.
 //!
 //! ```rust
-//! use markdown_it::plugins::directives::{self, DirectiveKind, DirectiveNode, DirectiveRenderer};
 //! use markdown_it::MarkdownIt;
+//! use markdown_it::plugins::directives::{self, DirectiveKind, DirectiveNode, DirectiveRenderer};
 //!
 //! fn render_badge(
-//!     kind: DirectiveKind,
-//!     name: &str,
+//!     _: DirectiveKind,
+//!     _: &str,
 //!     attrs: &[(String, String)],
-//!     _node: DirectiveNode<'_>,
+//!     _: DirectiveNode<'_>,
 //!     fmt: &mut DirectiveRenderer<'_, '_>,
 //! ) {
-//!     assert_eq!(kind, DirectiveKind::Text);
-//!     assert_eq!(name, "badge");
-//!
-//!     let label = attrs
-//!         .iter()
-//!         .find_map(|(key, value)| (key == "label").then_some(value.as_str()))
-//!         .unwrap_or("");
-//!
+//!     let label = attrs.iter().find(|(k, _)| k == "label").map_or("", |(_, v)| v.as_str());
 //!     fmt.open("mark", &[("class".into(), "badge".to_owned())]);
 //!     fmt.text(label);
 //!     fmt.close("mark");
@@ -57,10 +34,8 @@
 //! markdown_it::plugins::cmark::add(&mut md);
 //! directives::add(&mut md);
 //! directives::add_render(&mut md, DirectiveKind::Text, "badge", render_badge);
-//!
-//! let html = md.render("status: :badge{label=\"Beta\"}");
 //! assert_eq!(
-//!     html.trim(),
+//!     md.render("status: :badge{label=\"Beta\"}").trim(),
 //!     r#"<p>status: <mark class="badge">Beta</mark></p>"#,
 //! );
 //! ```
@@ -124,12 +99,12 @@ impl InlineRule for TextDirective {
     const NAMES: &'static [&'static str] = &["text_directive"];
 
     fn check(context: &mut InlineState<'_>) -> Option<usize> {
-        let preceded_by_colon = context.pos > 0 && context.src[..context.pos].ends_with(':');
+        let preceded_by_colon = context.prev_char() == Some(':');
         scan_text_directive(context.remaining(), preceded_by_colon).map(|(_, _, len)| len)
     }
 
     fn run(state: &mut InlineState<'_>) -> Option<(Option<NodeId>, usize)> {
-        let preceded_by_colon = state.pos > 0 && state.src[..state.pos].ends_with(':');
+        let preceded_by_colon = state.prev_char() == Some(':');
         let (name, attrs, len) = scan_text_directive(state.remaining(), preceded_by_colon)?;
 
         let md = state.markdown_it();
@@ -148,6 +123,7 @@ impl InlineRule for TextDirective {
     }
 }
 
+/// Block rule for leaf directives (`::name{key=value}`).
 pub struct LeafDirectiveScanner;
 
 impl BlockRule for LeafDirectiveScanner {
@@ -177,6 +153,7 @@ impl BlockRule for LeafDirectiveScanner {
     }
 }
 
+/// Block rule for container directives (`:::name{key=value} ... :::`).
 pub struct ContainerDirectiveScanner;
 
 impl ContainerDirectiveScanner {
@@ -291,24 +268,9 @@ impl BlockRule for ContainerDirectiveScanner {
             &name,
         );
 
-        // replace state
-        let old_node = std::mem::replace(&mut state.node, directive_node);
-        let old_line_max = state.line_max;
-
-        // limit render behavior
-        state.line = start_line + 1;
-        state.line_max = next_line;
-
-        // recursion tokenize
-        state.tokenize_nested();
-
-        // recover state
-        state.line = start_line;
-        state.line_max = old_line_max;
-
-        let node = std::mem::replace(&mut state.node, old_node);
+        let _ = state.tokenize_nested_range(directive_node, start_line + 1..next_line);
         Some((
-            Some(node),
+            Some(directive_node),
             next_line - start_line + if have_end_marker { 1 } else { 0 },
         ))
     }
@@ -327,13 +289,9 @@ pub enum DirectiveKind {
     Container,
 }
 
-/// Custom renderer callback for a directive.
+/// Custom renderer callback for a directive. Render children with `fmt.contents(node.children())`.
 ///
-/// Receives the directive kind, name, parsed attributes, node, and renderer.
-/// Use [`DirectiveRenderer::text`] for user-provided text and
-/// [`DirectiveRenderer::text_raw`] for trusted HTML.
-///
-/// Render children with `fmt.contents(node.children())`.
+/// See the [module security note](self#security) regarding escaping and sanitization.
 pub type DirectiveRenderFn =
     fn(DirectiveKind, &str, &[(String, String)], DirectiveNode<'_>, &mut DirectiveRenderer<'_, '_>);
 
@@ -345,31 +303,38 @@ pub struct DirectiveNode<'a> {
 }
 
 impl<'a> DirectiveNode<'a> {
+    /// Return the node's payload type name.
     pub fn name(self) -> &'static str {
         self.node.name()
     }
 
+    /// Return `true` if this node's payload has concrete type `T`.
     pub fn is<T: NodeValue>(self) -> bool {
         self.node.is::<T>()
     }
 
+    /// Downcast and borrow this node's payload as `T`.
     pub fn cast<T: NodeValue>(self) -> Option<&'a T> {
         self.node.cast::<T>()
     }
 
+    /// Borrow this node's HTML attributes.
     pub fn attrs(self) -> &'a [HtmlAttribute] {
         self.node.attrs()
     }
 
+    /// Best-effort source offsets for this node (see [`Node::srcmap`]).
     #[cfg(feature = "sourcemap")]
     pub fn srcmap(self) -> Option<crate::common::sourcemap::SourcePos> {
         self.node.srcmap()
     }
 
+    /// Borrow this node's extension set.
     pub fn ext(self) -> &'a NodeExtSet {
         self.node.ext()
     }
 
+    /// Iterate over this node's direct children.
     pub fn children(self) -> impl ExactSizeIterator<Item = Self> + 'a {
         self.node.children().iter().map(move |&id| Self {
             document: self.document,
@@ -385,42 +350,53 @@ pub struct DirectiveRenderer<'r, 'd> {
 }
 
 impl DirectiveRenderer<'_, '_> {
+    /// Borrow the active [`RenderOptions`].
     pub fn options(&self) -> &RenderOptions {
         self.context.options()
     }
 
+    /// Return whether XHTML-style self-closing tags are enabled.
     pub fn is_xhtml(&self) -> bool {
         self.options().xhtml_out
     }
 
+    /// Write an opening HTML tag `<tag ...>` with escaped attribute values.
     pub fn open(&mut self, tag: &str, attrs: &[HtmlAttribute]) {
         write_html_open(self.output, tag, attrs);
     }
 
+    /// Write a closing HTML tag `</tag>`.
     pub fn close(&mut self, tag: &str) {
         write_html_close(self.output, tag);
     }
 
+    /// Write a self-closing HTML tag (`<tag ...>` or `<tag ... />` when XHTML mode is enabled).
     pub fn self_close(&mut self, tag: &str, attrs: &[HtmlAttribute]) {
         write_html_self_close(self.output, tag, attrs, self.context.options().xhtml_out);
     }
 
+    /// Render the given child nodes into the output stream.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any node belongs to a different document than the one being rendered.
     pub fn contents<'a>(&mut self, nodes: impl IntoIterator<Item = DirectiveNode<'a>>) {
         for node in nodes {
             assert!(
                 std::ptr::eq(self.context.document(), node.document),
                 "directive node belongs to another document"
             );
-            stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
-                self.context.render_node(node.node.id(), self.output);
-            });
+            // `render_node` already guards recursive stack growth on its cold path.
+            self.context.render_node(node.node.id(), self.output);
         }
     }
 
+    /// Ensure the output ends with a newline unless it is empty.
     pub fn cr(&mut self) {
         self.context.cr(self.output);
     }
 
+    /// Write a soft line break (`<br>` + newline when `options().breaks` is enabled, otherwise a newline).
     pub fn softbreak(&mut self) {
         if self.options().breaks {
             self.self_close("br", &[]);
@@ -428,14 +404,17 @@ impl DirectiveRenderer<'_, '_> {
         self.cr();
     }
 
+    /// Write HTML-escaped text (safe for untrusted user text).
     pub fn text(&mut self, text: &str) {
         write_html_text(self.output, text);
     }
 
+    /// Write raw HTML verbatim without escaping (trusted HTML only).
     pub fn text_raw(&mut self, text: &str) {
         self.output.write_str(text);
     }
 
+    /// Mutably borrow the per-render [`RenderExtSet`].
     pub fn ext(&mut self) -> &mut RenderExtSet {
         self.context.ext()
     }
@@ -740,6 +719,7 @@ impl NodeRenderer<ContainerDirective> for DirectiveNodeRenderer {
 
 // --- pub method ---
 
+/// Register text, leaf, and container directive rules and their default renderers.
 pub fn add(md: &mut MarkdownIt) {
     md.inline.add_rule::<TextDirective>();
     md.block.add_rule::<LeafDirectiveScanner>();
@@ -754,9 +734,7 @@ pub fn add(md: &mut MarkdownIt) {
 
 /// Register a custom renderer for directives matching `kind` and `name`.
 ///
-/// If no custom renderer is registered for a directive, the default HTML
-/// renderer is used. Neither renderer path performs sanitization; use trusted
-/// input or sanitize the final HTML.
+/// Unmatched directives fall back to the default HTML renderer (see [module security note](self#security)).
 pub fn add_render(
     md: &mut MarkdownIt,
     kind: DirectiveKind,
@@ -770,315 +748,4 @@ pub fn add_render(
 }
 
 #[cfg(test)]
-mod tests {
-    use markdown_it::MarkdownIt;
-    use markdown_it::plugins::directives::{
-        self,
-        Attrs,
-        DirectiveKind,
-        DirectiveNode,
-        DirectiveRenderer,
-        TextDirective,
-    };
-
-    use crate as markdown_it;
-
-    fn render(src: &str) -> String {
-        let mut md = MarkdownIt::empty();
-        markdown_it::plugins::cmark::add(&mut md);
-        directives::add(&mut md);
-
-        md.render(src).trim().to_owned()
-    }
-
-    fn render_with(src: &str, configure: impl FnOnce(&mut MarkdownIt)) -> String {
-        let mut md = MarkdownIt::empty();
-        markdown_it::plugins::cmark::add(&mut md);
-        directives::add(&mut md);
-        configure(&mut md);
-
-        md.render(src).trim().to_owned()
-    }
-
-    fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> &'a str {
-        attrs
-            .iter()
-            .find_map(|(key, value)| (key == name).then_some(value.as_str()))
-            .unwrap_or("")
-    }
-
-    fn render_badge(
-        kind: DirectiveKind,
-        name: &str,
-        attrs: &[(String, String)],
-        _node: DirectiveNode<'_>,
-        fmt: &mut DirectiveRenderer<'_, '_>,
-    ) {
-        assert_eq!(kind, DirectiveKind::Text);
-        assert_eq!(name, "badge");
-
-        let html_attrs = [
-            ("data-kind".into(), format!("{kind:?}")),
-            ("data-tone".into(), attr(attrs, "tone").to_owned()),
-        ];
-        fmt.open("mark", &html_attrs);
-        fmt.text(attr(attrs, "label"));
-        fmt.close("mark");
-    }
-
-    fn render_leaf_callout(
-        kind: DirectiveKind,
-        name: &str,
-        attrs: &[(String, String)],
-        node: DirectiveNode<'_>,
-        fmt: &mut DirectiveRenderer<'_, '_>,
-    ) {
-        assert_eq!(kind, DirectiveKind::Leaf);
-        assert_eq!(name, "callout");
-        assert!(node.children().len() == 0);
-
-        let html_attrs = [("data-name".into(), name.to_owned())];
-        fmt.cr();
-        fmt.open("aside", &html_attrs);
-        fmt.open("strong", &[]);
-        fmt.text(attr(attrs, "title"));
-        fmt.close("strong");
-        fmt.close("aside");
-        fmt.cr();
-    }
-
-    fn render_panel(
-        kind: DirectiveKind,
-        name: &str,
-        attrs: &[(String, String)],
-        node: DirectiveNode<'_>,
-        fmt: &mut DirectiveRenderer<'_, '_>,
-    ) {
-        assert_eq!(kind, DirectiveKind::Container);
-        assert_eq!(name, "panel");
-
-        let html_attrs = [("data-title".into(), attr(attrs, "title").to_owned())];
-        fmt.cr();
-        fmt.open("section", &html_attrs);
-        fmt.contents(node.children());
-        fmt.close("section");
-        fmt.cr();
-    }
-
-    #[test]
-    fn text_directive() {
-        let html = render("hello :name{a=\"b\"} world");
-        assert_eq!(
-            html,
-            "<p>hello <span class=\"directive name\" a=\"b\"></span> world</p>"
-        );
-    }
-
-    #[test]
-    fn text_directive_requires_name_immediately_after_colon() {
-        let html = render("Note: warning");
-        assert_eq!(html, "<p>Note: warning</p>");
-    }
-
-    #[test]
-    fn text_directive_does_not_start_after_another_colon() {
-        let html = render(":::bad trailing");
-        assert_eq!(html, "<p>:::bad trailing</p>");
-    }
-
-    #[test]
-    fn leaf_directive() {
-        let html = render("::name{cia=\"llo\"}");
-        assert_eq!(html, "<div class=\"directive name\" cia=\"llo\"></div>");
-    }
-
-    #[test]
-    fn container_directive() {
-        let html = render(":::name{cia=\"llo\"}\nworld\n:::");
-        assert_eq!(
-            html,
-            "<div class=\"directive name\" cia=\"llo\">\n<p>world</p>\n</div>"
-        );
-    }
-
-    #[test]
-    fn container_directive_nested() {
-        let html = render(":::name\n:::child\nhello\n:::\n:::");
-        assert_eq!(
-            html,
-            "<div class=\"directive name\">\n<div class=\"directive child\">\n<p>hello</p>\n</div>\n</div>"
-        );
-    }
-
-    #[test]
-    fn container_directive_nested_with_longer_marker() {
-        let html = render(":::name\n::::child\nhello\n::::\n:::");
-        assert_eq!(
-            html,
-            "<div class=\"directive name\">\n<div class=\"directive child\">\n<p>hello</p>\n</div>\n</div>"
-        );
-    }
-
-    #[test]
-    fn container_directive_closed_by_longer_marker() {
-        let html = render(":::name\nhello\n::::");
-        assert_eq!(html, "<div class=\"directive name\">\n<p>hello</p>\n</div>");
-    }
-
-    #[test]
-    fn container_directive_respects_outdent_in_list() {
-        let html = render("- :::name\n  hello\noutside");
-        assert_eq!(
-            html,
-            "<ul>\n<li>\n<div class=\"directive name\">\n<p>hello</p>\n</div>\n</li>\n</ul>\n<p>outside</p>"
-        );
-    }
-
-    #[test]
-    fn directive_shorthand_attributes() {
-        let html = render(":name{#my-id .my-class}");
-        assert_eq!(
-            html,
-            "<p><span class=\"directive name my-class\" id=\"my-id\"></span></p>"
-        );
-    }
-
-    #[test]
-    fn directive_quoted_attributes() {
-        let html = render(":name{title=\"Ciallo World\"}");
-        assert_eq!(
-            html,
-            "<p><span class=\"directive name\" title=\"Ciallo World\"></span></p>"
-        );
-    }
-
-    #[test]
-    fn directive_boolean_attributes() {
-        let html = render(":name{disabled}");
-        assert_eq!(
-            html,
-            "<p><span class=\"directive name\" disabled=\"\"></span></p>"
-        );
-    }
-
-    #[test]
-    fn text_directive_uses_registered_custom_render() {
-        let html = render_with("hello :badge{label=\"Beta\" tone=\"new\"} world", |md| {
-            directives::add_render(md, DirectiveKind::Text, "badge", render_badge);
-        });
-
-        assert_eq!(
-            html,
-            "<p>hello <mark data-kind=\"Text\" data-tone=\"new\">Beta</mark> world</p>"
-        );
-    }
-
-    #[test]
-    fn leaf_directive_uses_registered_custom_render() {
-        let html = render_with("::callout{title=\"Heads-up\"}", |md| {
-            directives::add_render(md, DirectiveKind::Leaf, "callout", render_leaf_callout);
-        });
-
-        assert_eq!(
-            html,
-            "<aside data-name=\"callout\"><strong>Heads-up</strong></aside>"
-        );
-    }
-
-    #[test]
-    fn container_directive_uses_registered_custom_render_and_children() {
-        let html = render_with(":::panel{title=\"Intro\"}\nCiallo **world**\n:::", |md| {
-            directives::add_render(md, DirectiveKind::Container, "panel", render_panel);
-        });
-
-        assert_eq!(
-            html,
-            "<section data-title=\"Intro\">\n<p>Ciallo <strong>world</strong></p>\n</section>"
-        );
-    }
-
-    #[test]
-    fn default_renderer_passes_user_attributes_through_without_sanitizing() {
-        let cases = [
-            (
-                r#":name{title="safe" class="admin" id="root" onclick="alert(1)" style="color:red" data-directive-kind="evil" data-directive-name="evil"}"#,
-                r#"<p><span class="directive name admin" title="safe" id="root" onclick="alert(1)" style="color:red" data-directive-kind="evil" data-directive-name="evil"></span></p>"#,
-            ),
-            (
-                r#"::name{title="safe" onclick="alert(1)" style="color:red"}"#,
-                r#"<div class="directive name" title="safe" onclick="alert(1)" style="color:red"></div>"#,
-            ),
-            (
-                r#":::name{title="safe" onclick="alert(1)" style="color:red"}
-body
-:::"#,
-                r#"<div class="directive name" title="safe" onclick="alert(1)" style="color:red">
-<p>body</p>
-</div>"#,
-            ),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(render(source), expected, "source: {source}");
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "sourcemap")]
-    fn default_renderer_preserves_node_attributes() {
-        let html = render_with(":name", markdown_it::plugins::sourcepos::add);
-
-        assert!(html.contains(r#"<span data-sourcepos=""#));
-        assert!(html.contains(r#"class="directive name""#));
-    }
-
-    #[test]
-    fn directive_attribute_values_are_html_escaped() {
-        assert_eq!(
-            render(r#":name{title="&<>\""}"#),
-            r#"<p><span class="directive name" title="&amp;&lt;&gt;&quot;"></span></p>"#
-        );
-    }
-
-    fn parse_text_attrs(source: &str) -> Attrs {
-        let mut md = MarkdownIt::empty();
-        markdown_it::plugins::cmark::add(&mut md);
-        directives::add(&mut md);
-
-        let ast = md.parse(source);
-        let mut result = None;
-        for event in ast.events(ast.root()) {
-            let node = event.node();
-            if result.is_none()
-                && let Some(directives) = node.cast::<TextDirective>()
-            {
-                result = Some(directives.attrs.clone());
-            }
-        }
-
-        result.expect("expected a text directive")
-    }
-
-    #[test]
-    fn directive_attributes_remain_available_in_ast() {
-        assert_eq!(
-            parse_text_attrs(r#":badge{label="Beta" onclick="alert(1)"}"#),
-            vec![
-                ("label".to_owned(), "Beta".to_owned()),
-                ("onclick".to_owned(), "alert(1)".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn registered_renderer_escapes_text_and_ignores_unknown_attributes() {
-        let html = render_with(
-            r#":badge{label="<img src=x onerror=alert(1)>" tone="new" onclick="alert(1)"}"#,
-            |md| directives::add_render(md, DirectiveKind::Text, "badge", render_badge),
-        );
-
-        assert_eq!(
-            html,
-            r#"<p><mark data-kind="Text" data-tone="new">&lt;img src=x onerror=alert(1)&gt;</mark></p>"#,
-        );
-    }
-}
+mod tests;

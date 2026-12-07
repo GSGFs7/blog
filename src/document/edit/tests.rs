@@ -2,10 +2,13 @@ use super::*;
 #[cfg(feature = "sourcemap")]
 use crate::common::sourcemap::SourcePos;
 use crate::document::{Root, Text};
-use crate::plugins::cmark::block::paragraph::Paragraph;
+
+#[derive(Debug)]
+struct TestBlock;
 
 fn document(texts: &[&str]) -> Document {
-    let mut document = Document::new(texts.join(""), Root::new(texts.join("")));
+    let source_len = texts.iter().map(|s| s.len()).sum();
+    let mut document = Document::with_source_len(source_len, Root::new());
     for content in texts {
         let text = document.create_node(Text::new((*content).to_owned()));
         document.push_child(document.root(), text);
@@ -19,9 +22,9 @@ fn content(document: &Document, node: NodeId) -> &str {
 
 #[cfg(debug_assertions)]
 fn branched_document() -> Document {
-    let mut document = Document::new("ab", Root::new("ab"));
+    let mut document = Document::new(Root::new());
     for content in ["a", "b"] {
-        let paragraph = document.create_node(Paragraph);
+        let paragraph = document.create_node(TestBlock);
         document.push_child(document.root(), paragraph);
         let text = document.create_node(Text::new(content.to_owned()));
         document.push_child(paragraph, text);
@@ -33,16 +36,15 @@ fn branched_document() -> Document {
 fn payload_replacement_preserves_identity_children_and_metadata() {
     #[derive(Debug, PartialEq)]
     struct Marker(u8);
-    let mut document = Document::new("abc", Root::new("abc"));
-    let paragraph = document.create_node(Paragraph);
+    let mut document = Document::new(Root::new());
+    let paragraph = document.create_node(TestBlock);
     #[cfg(feature = "sourcemap")]
     {
         document.node_mut(paragraph).data.srcmap = Some(SourcePos::new(0, 3));
     }
     document
         .node_mut(paragraph)
-        .data
-        .attrs
+        .attrs_mut()
         .push(("id".into(), "keep".into()));
     document.node_mut(paragraph).data.ext.insert(Marker(42));
     let text = document.create_node(Text::new("abc"));
@@ -78,10 +80,10 @@ fn text_edits_run_before_payload_replacement() {
     let mut document = document(&["abc"]);
     let text = document.children(document.root())[0];
     let mut batch = EditBatch::new();
-    batch.replace_value(text, Paragraph);
+    batch.replace_value(text, TestBlock);
     batch.replace_text(text, 0..1, "A");
     batch.commit(&mut document);
-    assert!(document.node(text).is::<Paragraph>());
+    assert!(document.node(text).is::<TestBlock>());
 }
 
 #[test]
@@ -135,9 +137,9 @@ fn empty_batch_is_a_no_op() {
 
 #[test]
 fn sets_removes_and_normalizes_attributes() {
-    let mut document = Document::new("text", Root::new("text"));
+    let mut document = Document::new(Root::new());
     let text = document.create_node(Text::new("text"));
-    document.node_mut(text).data.attrs = vec![
+    *document.node_mut(text).attrs_mut() = vec![
         ("class".to_owned(), "old".to_owned()),
         ("id".to_owned(), "remove-me".to_owned()),
         ("class".to_owned(), "duplicate".to_owned()),
@@ -212,6 +214,21 @@ fn different_attribute_names_and_case_are_independent() {
     assert_eq!(document.node(text).attrs().len(), 2);
 }
 
+#[test]
+fn removing_missing_attribute_from_empty_node_does_not_allocate() {
+    let mut document = Document::new(Root::new());
+    let text = document.create_node(Text::new("text"));
+    document.push_child(document.root(), text);
+    assert!(document.node(text).data.attrs.is_none());
+
+    let mut batch = EditBatch::new();
+    batch.remove_attribute(text, "nonexistent");
+    batch.commit(&mut document);
+
+    assert!(document.node(text).data.attrs.is_none());
+    assert!(document.node(text).attrs().is_empty());
+}
+
 #[cfg(debug_assertions)]
 mod validation_tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -225,8 +242,8 @@ mod validation_tests {
         let paragraph = document.children(document.root())[0];
         let text = document.children(paragraph)[0];
         let mut duplicate = EditBatch::new();
-        duplicate.replace_value(text, Paragraph);
-        duplicate.replace_value(text, Paragraph);
+        duplicate.replace_value(text, TestBlock);
+        duplicate.replace_value(text, TestBlock);
         assert_invalid(
             duplicate,
             &document,
@@ -234,7 +251,7 @@ mod validation_tests {
         );
         document.remove_node(text);
         let mut stale = EditBatch::new();
-        stale.replace_value(text, Paragraph);
+        stale.replace_value(text, TestBlock);
         assert_invalid(stale, &document, ValidationError::InvalidNode(text));
     }
 
@@ -294,7 +311,7 @@ mod validation_tests {
             ValidationError::NotEditableText(root),
         );
 
-        let paragraph = Document::new("", Paragraph);
+        let paragraph = Document::new(TestBlock);
         let paragraph_id = paragraph.root();
         let mut wrong_type = EditBatch::new();
         wrong_type.replace_text(paragraph_id, 0..0, "x");
@@ -348,15 +365,15 @@ mod validation_tests {
         let text = document.children(document.root())[0];
         let mut batch = EditBatch::new();
         batch.set_attribute(text, "class", "new");
-        batch.set_source_map(text, Some(SourcePos::new(1, 2)));
+        batch.set_source_map(text, Some(SourcePos::new(0, 4)));
 
         assert_invalid(
             batch,
             &document,
             ValidationError::InvalidSourceMap {
                 node: text,
-                start: 1,
-                end: 2,
+                start: 0,
+                end: 4,
             },
         );
     }

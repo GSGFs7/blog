@@ -8,13 +8,14 @@
 //!  - <https://spec.commonmark.org/0.30/#list-items>
 use crate::MarkdownIt;
 use crate::document::{Document, Node, NodeId};
-use crate::parser::block::{BlockRule, BlockState, find_indent_of_from_column};
+use crate::parser::block::{BlockInterrupt, BlockRule, BlockState, find_indent_of_from_column};
 use crate::plugins::cmark::block::hr::HrScanner;
-use crate::plugins::cmark::block::paragraph::{Paragraph, ParagraphInterrupt};
+use crate::plugins::cmark::block::paragraph::Paragraph;
 use crate::render::{
     NodeRenderer,
     PlainTextBlockRenderer,
     RenderContext,
+    write_html_attrs_with,
     write_html_close,
     write_html_open,
 };
@@ -35,12 +36,43 @@ impl NodeRenderer<OrderedList> for OrderedListRenderer {
         context: &mut RenderContext<'_>,
         output: &mut crate::render::Writer,
     ) {
-        let mut attrs = node.attrs().clone();
-        if list.start != 1 {
-            attrs.push(("start".into(), list.start.to_string()));
+        if list.start == 1 {
+            render_list_container(node, context, output, "ol", node.attrs());
+            return;
         }
-        render_list_container(node, context, output, "ol", &attrs);
+
+        let mut buf = [0u8; 10];
+        let start_str = format_u32_stack(list.start, &mut buf);
+        context.cr(output);
+        let attrs = node.attrs();
+        if attrs.is_empty() {
+            output.write_str("<ol start=\"");
+            output.write_str(start_str);
+            output.write_str("\">");
+        } else {
+            output.write_str("<ol");
+            write_html_attrs_with(output, attrs, &[("start", start_str)]);
+            output.write_char('>');
+        }
+        context.cr(output);
+        context.render_children(node.id(), output);
+        context.cr(output);
+        write_html_close(output, "ol");
+        context.cr(output);
     }
+}
+
+fn format_u32_stack(mut value: u32, buf: &mut [u8; 10]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[pos..]).expect("ASCII decimal digits are valid UTF-8")
 }
 
 #[derive(Debug)]
@@ -322,7 +354,7 @@ fn find_marker(state: &mut BlockState<'_>, silent: bool) -> Option<(usize, Optio
         state.line_offsets[line].indent_nonspace,
         state.blk_indent,
         state.md.max_indent,
-        silent && state.root_ext.contains::<ParagraphInterrupt>(),
+        silent && state.interrupt() == BlockInterrupt::Paragraph,
     )
 }
 
@@ -356,30 +388,49 @@ impl BlockRule for ListScanner {
             })
         };
 
+        let start_line = state.line;
+        struct ListGuard<'s, 'a> {
+            state: &'s mut BlockState<'a>,
+            old_node: NodeId,
+            start_line: usize,
+        }
+        impl Drop for ListGuard<'_, '_> {
+            fn drop(&mut self) {
+                self.state.line = self.start_line;
+                self.state.node = self.old_node;
+            }
+        }
+
         let old_node = std::mem::replace(&mut state.node, new_node);
+        let list_guard = ListGuard {
+            state,
+            old_node,
+            start_line,
+        };
+        let state = &mut *list_guard.state;
 
         //
         // Iterate list items
         //
 
-        let start_line = state.line;
-        let mut next_line = state.line;
+        let mut next_line = start_line;
         let mut prev_empty_end = false;
         let mut tight = true;
-        let mut current_line;
 
         while next_line < state.line_max {
-            let offsets = &state.line_offsets[next_line];
+            let offsets = state.line_offsets[next_line];
+            let line_start = offsets.line_start();
+            let line_end = offsets.line_end();
             let initial = offsets.indent_nonspace as usize + pos_after_marker;
 
-            let column = (initial as i32 + offsets.tab_offset).max(0) as usize;
+            let column = (initial as i32 + offsets.tab_offset()).max(0) as usize;
             let (mut indent_after_marker, first_nonspace) = find_indent_of_from_column(
-                &state.src[offsets.line_start..offsets.line_end],
-                pos_after_marker + offsets.first_nonspace - offsets.line_start,
+                &state.src[line_start..line_end],
+                pos_after_marker + offsets.first_nonspace() - line_start,
                 column,
             );
 
-            let reached_end_of_line = first_nonspace == offsets.line_end - offsets.line_start;
+            let reached_end_of_line = first_nonspace == line_end - line_start;
             let indent_nonspace = initial + indent_after_marker;
 
             #[allow(clippy::if_same_then_else)]
@@ -396,27 +447,68 @@ impl BlockRule for ListScanner {
             //  ^^^^^ - calculating total length of this thing
             let indent = initial + indent_after_marker;
 
-            // Run subparser & write tokens
-            let old_node = std::mem::replace(&mut state.node, state.document.create_node(ListItem));
+            // Run subparser & write tokens with unwind-safe restoration.
+            struct ListItemGuard<'s, 'a> {
+                state: &'s mut BlockState<'a>,
+                item_line: usize,
+                old_node: NodeId,
+                old_tight: bool,
+                old_list_indent: Option<u32>,
+                old_blk_indent: usize,
+                old_line_min: usize,
+                old_level: u32,
+                old_lineoffset: Option<crate::parser::block::LineOffset>,
+            }
+            impl Drop for ListItemGuard<'_, '_> {
+                fn drop(&mut self) {
+                    self.state.blk_indent = self.old_blk_indent;
+                    self.state.list_indent = self.old_list_indent;
+                    self.state.line_min = self.old_line_min;
+                    self.state.level = self.old_level;
+                    if let Some(offset) = self.old_lineoffset.take() {
+                        self.state.line_offsets[self.item_line] = offset;
+                    }
+                    self.state.tight = self.old_tight;
+                    self.state.node = self.old_node;
+                }
+            }
 
-            // change current state, then restore it after parser subcall
+            let item_node = state.document.create_node(ListItem);
+            let old_node = std::mem::replace(&mut state.node, item_node);
             let old_tight = state.tight;
-            let old_lineoffset = offsets.clone();
+            let old_lineoffset = offsets;
+            let old_list_indent = state.list_indent;
+            let old_blk_indent = state.blk_indent;
+            let old_line_min = state.line_min;
+            let old_level = state.level;
+
+            let item_guard = ListItemGuard {
+                state,
+                item_line: next_line,
+                old_node,
+                old_tight,
+                old_list_indent,
+                old_blk_indent,
+                old_line_min,
+                old_level,
+                old_lineoffset: Some(old_lineoffset),
+            };
+            let item_state = &mut *item_guard.state;
 
             //  - example list
             // ^ listIndent position will be here
             //   ^ blkIndent position will be here
             //
-            let old_list_indent = state.list_indent;
-            state.list_indent = Some(state.blk_indent as u32);
-            state.blk_indent = indent;
+            item_state.list_indent = Some(old_blk_indent as u32);
+            item_state.blk_indent = indent;
+            item_state.line_min = next_line;
 
-            state.tight = true;
-            state.line_offsets[next_line].first_nonspace =
-                first_nonspace + state.line_offsets[next_line].line_start;
-            state.line_offsets[next_line].indent_nonspace = indent_nonspace as i32;
+            item_state.tight = true;
+            let line_start = item_state.line_offsets[next_line].line_start();
+            item_state.line_offsets[next_line].set_first_nonspace(first_nonspace + line_start);
+            item_state.line_offsets[next_line].indent_nonspace = indent_nonspace as i32;
 
-            if reached_end_of_line && state.is_empty(next_line + 1) {
+            if reached_end_of_line && item_state.is_empty(next_line + 1) {
                 // workaround for this case
                 // (list item is empty, list terminates before "foo"):
                 // ~~~~~~~~
@@ -424,43 +516,37 @@ impl BlockRule for ListScanner {
                 //
                 //     foo
                 // ~~~~~~~~
-                state.line = if state.line + 2 < state.line_max {
-                    state.line + 2
+                item_state.line = if item_state.line + 2 < item_state.line_max {
+                    item_state.line + 2
                 } else {
-                    state.line_max
+                    item_state.line_max
                 }
             } else {
-                state.line = next_line;
+                item_state.line = next_line;
                 // markdown-it counts both the list and its item as containers.
-                let old_level = state.level;
-                state.level = state.level.saturating_add(1);
-                state.tokenize_nested();
-                state.level = old_level;
+                item_state.level = old_level.saturating_add(1);
+                item_state.tokenize_nested();
             }
 
             // If any of list item is tight, mark list as tight
-            if !state.tight || prev_empty_end {
+            if !item_state.tight || prev_empty_end {
                 tight = false;
             }
 
             // Item become loose if finish with empty line,
             // but we should filter last element, because it means list finish
-            prev_empty_end = (state.line - next_line) > 1 && state.is_empty(state.line - 1);
+            let end_line = item_state.line;
+            prev_empty_end = (end_line - next_line) > 1 && item_state.is_empty(end_line - 1);
+            drop(item_guard);
 
-            state.blk_indent = state.list_indent.unwrap() as usize;
-            state.list_indent = old_list_indent;
-            state.line_offsets[next_line] = old_lineoffset;
-            state.tight = old_tight;
-
-            let node = std::mem::replace(&mut state.node, old_node);
             #[cfg(feature = "sourcemap")]
             {
-                let end_line = state.line;
                 let srcmap = state.get_map(next_line, end_line - 1);
-                state.document.node_mut(node).set_srcmap(srcmap);
+                state.document.node_mut(item_node).set_srcmap(srcmap);
             }
-            state.document.push_child(state.node, node);
-            next_line = state.line;
+            state.document.push_child(state.node, item_node);
+            next_line = end_line;
+            state.line = next_line;
 
             if next_line >= state.line_max {
                 break;
@@ -482,18 +568,18 @@ impl BlockRule for ListScanner {
                 break;
             }
 
-            current_line = state.get_line(state.line).to_owned();
+            let current_line = state.get_line(state.line);
 
             // fail if list has another type
             #[allow(clippy::collapsible_else_if)]
             if marker_value.is_some() {
-                if let Some(p) = Self::skip_ordered_list_marker(&current_line) {
+                if let Some(p) = Self::skip_ordered_list_marker(current_line) {
                     pos_after_marker = p;
                 } else {
                     break;
                 }
             } else {
-                if let Some(p) = Self::skip_bullet_list_marker(&current_line) {
+                if let Some(p) = Self::skip_bullet_list_marker(current_line) {
                     pos_after_marker = p;
                 } else {
                     break;
@@ -519,9 +605,8 @@ impl BlockRule for ListScanner {
         }
 
         // Finalize list
-        state.line = start_line;
-        let node = std::mem::replace(&mut state.node, old_node);
-        Some((Some(node), next_line - state.line))
+        drop(list_guard);
+        Some((Some(new_node), next_line - start_line))
     }
 }
 
@@ -672,6 +757,35 @@ mod tests {
         assert_eq!(
             md.render("1. one\n2. two\n\nafter\n\n> quote"),
             "<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n<p>after</p>\n<blockquote>\n<p>quote</p>\n</blockquote>\n"
+        );
+    }
+
+    #[test]
+    fn ordered_list_renderer_formats_start_with_and_without_attrs() {
+        let md = crate::MarkdownIt::new();
+        for (start, expected_open) in [
+            (0u32, "<ol start=\"0\">"),
+            (1, "<ol>"),
+            (42, "<ol start=\"42\">"),
+            (u32::MAX, "<ol start=\"4294967295\">"),
+        ] {
+            let mut doc = md.parse("1. item\n");
+            let list_id = doc.children(doc.root())[0];
+            doc.value_mut::<super::OrderedList>(list_id).unwrap().start = start;
+            assert_eq!(
+                md.render_document(&doc, "html"),
+                format!("{expected_open}\n<li>item</li>\n</ol>\n")
+            );
+        }
+
+        let mut doc = md.parse("5. item\n");
+        let list_id = doc.children(doc.root())[0];
+        doc.node_mut(list_id)
+            .attrs_mut()
+            .extend([("class".into(), "steps".into()), ("id".into(), "s1".into())]);
+        assert_eq!(
+            md.render_document(&doc, "html"),
+            "<ol class=\"steps\" id=\"s1\" start=\"5\">\n<li>item</li>\n</ol>\n"
         );
     }
 }
