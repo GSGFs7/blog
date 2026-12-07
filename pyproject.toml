@@ -31,10 +31,8 @@ dependencies = [
     "uvicorn[standard]>=0.42.0",
 ]
 
-
 [project.optional-dependencies]
 ml = ["filelock>=3.25.2", "huggingface-hub>=1.20.1", "sentence-transformers>=5.1.2", "torch>=2.9.0"]
-
 
 [dependency-groups]
 dev = [
@@ -49,17 +47,14 @@ model-download = ["filelock>=3.25.2", "huggingface-hub>=1.20.1"]
 # for 'scripts/audit_cdn_cache.py'
 cdn-audit = ["playwright>=1.62.0"]
 
-
 [tool.uv.sources]
 crc64nvme-native = { path = "native/crc64nvme" }
 markdown-it-rs-py = { path = "native/markdown" }
 torch = { index = "pytorch" }
 
-
 [[tool.uv.index]]
 name = 'pypi'
 url = "https://pypi.org/simple"
-
 
 [[tool.uv.index]]
 name = "pytorch"
