@@ -16,10 +16,13 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            output: String::with_capacity(capacity),
+        }
     }
 
+    #[inline]
     pub(super) fn cr(&mut self) {
         if !self.output.is_empty() && !self.output.ends_with('\n') {
             self.output.push('\n');
@@ -31,11 +34,13 @@ impl Writer {
     }
 
     /// Append a string to the output buffer.
+    #[inline]
     pub fn write_str(&mut self, value: &str) {
         self.output.push_str(value);
     }
 
     /// Append a char to the output buffer.
+    #[inline]
     pub fn write_char(&mut self, value: char) {
         self.output.push(value);
     }
@@ -85,6 +90,12 @@ mod tests {
 
     use super::Writer;
     use crate::render::tests::{FailingDisplay, panic_message};
+
+    impl Writer {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+    }
 
     #[test]
     fn escaped_writes_match_legacy_encoding_across_fast_path_boundary() {

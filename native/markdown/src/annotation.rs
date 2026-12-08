@@ -1,11 +1,5 @@
 use markdown_it::common::utils::unescape_all;
-use markdown_it::parser::inline::helpers::paired_span::{
-    self,
-    EscapePolicy,
-    NestingPolicy,
-    PairOptions,
-};
-use markdown_it::plugin::PluginSpec;
+use markdown_it::plugin::{EscapePolicy, NestingPolicy, PairOptions, PluginSpec};
 
 #[derive(Debug)]
 struct Annotation {
@@ -23,11 +17,11 @@ pub(crate) fn plugin() -> PluginSpec {
         .allow_empty(false);
 
     PluginSpec::new("annotation")
-        .inline_container::<Annotation>("annotation")
+        .inline_container::<Annotation>()
         .marker('[')
         .parse(move |cx| {
             cx.consume_part(&label)?;
-            let matched = paired_span::scan(cx.remaining(), &note)?;
+            let matched = cx.scan_pair(&note)?;
             let description = unescape_all(cx.remaining_slice(matched.body)?).into_owned();
             if description.trim().is_empty() || !cx.advance_bytes(matched.consumed) {
                 return None;
@@ -89,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_nested_annotations_links_and_literal_description_boundaries() {
+    fn preserves_nested_annotations_links_and_code_span_description_boundaries() {
         let parser = build_text();
         for (source, expected, text) in [
             (
@@ -104,8 +98,8 @@ mod tests {
             ),
             (
                 "[文字]{`}`}",
-                "<p><span class=\"md-note\" data-note=\"`\" title=\"`\" tabindex=\"0\">文字</span>`}</p>\n",
-                "文字`}",
+                "<p><span class=\"md-note\" data-note=\"`}`\" title=\"`}`\" tabindex=\"0\">文字</span></p>\n",
+                "文字",
             ),
         ] {
             let html = parser.render(source);

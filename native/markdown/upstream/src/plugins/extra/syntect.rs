@@ -1,23 +1,12 @@
-//! Syntax highlighting for code blocks using `syntect`
+//! Syntax highlighting for code blocks using `syntect` (requires the `syntect` feature).
 //!
-//! This plugin will highlight indented code blocks and fenced code blocks.
-//! Fenced block will read the first token as language, for example `` ```rust ``.
-//! unknown language and indented code blocks will be rendered as plain text.
+//! Highlights fenced code blocks by their first info-string token (e.g. `` ```rust ``)
+//! and renders unknown languages or indented code blocks as plain text. Supports
+//! 1-based line highlighting specs in the info string (e.g. `` ```rust {1, 3-5} ``).
 //!
-//! This plugin use `InspiredGitHub` theme and render inline styles by default.
-//! Use [`set_theme`] to select another built-in theme (syntect defaults plus
-//! two-face extras, e.g. `Nord`, `Dracula`, `Catppuccin Mocha`, `Solarized (dark)`).
-//! Unknown themes panic during rendering.
-//! Use [`available_themes`] to view all available themes.
-//!
-//! Use [`set_to_classed`] or [`set_to_classed_with_prefix`] to switch classed mode.
-//! In this mode, you need to provide yourself styles.
-//! You can also use [`theme_css`] get the CSS for selected built-in theme.
-//! In inline mode, it will return `None`.
-//!
-//! Fenced code blocks can mark highlighted lines with a `{...}` line spec in the info string,
-//! such as ` ```rust {1, 3-5} `.
-//! Line number started with 1.
+//! Defaults to the `InspiredGitHub` theme with inline styles. Use [`set_theme`] /
+//! [`available_themes`] to switch themes, and [`set_to_classed`] / [`theme_css`] for
+//! stylesheet-based highlighting.
 //!
 //! ```rust
 //! let mut md = markdown_it::MarkdownIt::empty();
@@ -27,16 +16,6 @@
 //!
 //! let html = md.render("```rust\nfn main() {}\n```");
 //! assert!(html.contains(r#"class="language-rust""#));
-//! ```
-
-//! Highlighting runs automatically during document parsing:
-//!
-//! ```rust
-//! let mut md = markdown_it::MarkdownIt::empty();
-//! markdown_it::plugins::cmark::add(&mut md);
-//! markdown_it::plugins::extra::syntect::add(&mut md);
-//! let mut document = md.parse("```rust\nfn main() {}\n```");
-//! assert!(md.render_document(&document, "html").contains("language-rust"));
 //! ```
 
 use std::collections::HashSet;
@@ -61,7 +40,7 @@ use crate::document::edit::EditBatch;
 use crate::document::{Node, StructuralEvent};
 use crate::parser::core::{CoreRule, CoreState};
 use crate::plugins::cmark::block::code::CodeBlock;
-use crate::plugins::cmark::block::fence::CodeFence;
+use crate::plugins::cmark::block::fence::{CodeFence, DEFAULT_LANG_PREFIX};
 use crate::render::{NodeRenderer, RenderContext, Writer, write_html_close, write_html_open};
 
 // lazy load themes. it wast a lot of performance
@@ -82,15 +61,13 @@ pub struct SyntectSnippet {
     content: String,
     /// Language of the fenced code block (e.g. `rust`), if any.
     language: Option<String>,
-    /// Default class prefix prepended to the language, e.g. `language-`.
-    lang_prefix: String,
     /// Extra CSS class for the `<code>` element in classed mode (e.g. `syntect-code`).
     code_class: Option<String>,
 }
 
 impl SyntectSnippet {
     fn code_attrs(&self, lang_prefix: Option<&str>) -> Vec<(String, String)> {
-        let lang_prefix = lang_prefix.unwrap_or(&self.lang_prefix);
+        let lang_prefix = lang_prefix.unwrap_or(DEFAULT_LANG_PREFIX);
         let mut classes = Vec::new();
         if let Some(class) = &self.code_class {
             classes.push(class.clone());
@@ -262,22 +239,17 @@ fn highlight_node(
     fence: Option<&CodeFence>,
     settings: &SyntectSettings,
 ) -> Option<SyntectSnippet> {
-    let (content, meta, lang_prefix) = if let Some(code) = code {
+    let (content, meta) = if let Some(code) = code {
         (
             code.as_str(),
             FenceMeta {
                 language: None,
                 highlighted_lines: HashSet::new(),
             },
-            "language-".to_owned(),
         )
     } else {
         let fence = fence?;
-        (
-            fence.as_str(),
-            FenceMeta::parse_fence_meta(fence),
-            fence.lang_prefix.clone(),
-        )
+        (fence.as_str(), FenceMeta::parse_fence_meta(fence))
     };
     let ss = &*SYNTAX_SET;
     let syntax = meta
@@ -308,7 +280,6 @@ fn highlight_node(
         html,
         content: content.to_owned(),
         language: meta.language,
-        lang_prefix,
         code_class,
     })
 }
@@ -387,10 +358,9 @@ pub fn set_theme(md: &mut MarkdownIt, theme: impl Into<String>) {
     update_syntect_settings(md, |settings| settings.theme = theme.into());
 }
 
-/// switch to stylesheet-based highlighting mode with default `syntect-` prefix.
+/// Switch to stylesheet-based highlighting with the default `syntect-` prefix.
 ///
-/// In this mode, rendered code will use CSS class instead of inline styles.
-/// Use [`theme_css`] to generate CSS for the selected theme.
+/// Use [`theme_css`] to generate the corresponding stylesheet.
 ///
 /// ```rust
 /// let mut md = markdown_it::MarkdownIt::empty();
@@ -398,8 +368,7 @@ pub fn set_theme(md: &mut MarkdownIt, theme: impl Into<String>) {
 /// markdown_it::plugins::extra::syntect::add(&mut md);
 /// markdown_it::plugins::extra::syntect::set_to_classed(&mut md);
 ///
-/// let css = markdown_it::plugins::extra::syntect::theme_css(&mut md);
-/// assert!(css.is_some())
+/// assert!(markdown_it::plugins::extra::syntect::theme_css(&md).is_some());
 /// ```
 pub fn set_to_classed(md: &mut MarkdownIt) {
     set_to_classed_with_prefix(md, "syntect-");

@@ -4,7 +4,8 @@ import unittest
 from io import BytesIO
 
 import httpx2
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
+from PIL import ExifTags, ImageCms
 from PIL import Image as PILImage
 
 from media_service.exiftool import AsyncExifTool, SyncExifTool
@@ -183,3 +184,56 @@ class AsyncExifToolTest(unittest.IsolatedAsyncioTestCase):
         buffer.seek(0)
         await et.clean(buffer, filename="test.png")
         self.assertEqual(et.process.pid, process_id)
+
+
+class ExifToolIccPreservationTest(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if not SyncExifTool.is_available():
+            raise unittest.SkipTest("exiftool is not available")
+        cls.icc_bytes = ImageCms.ImageCmsProfile(
+            ImageCms.createProfile("sRGB")
+        ).tobytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            instance = SyncExifTool._instance
+            if instance is not None:
+                instance.terminate()
+        finally:
+            SyncExifTool._instance = None
+            super().tearDownClass()
+
+    def _build_image_with_exif_and_icc(self, fmt: str) -> BytesIO:
+        buf = BytesIO()
+        img = PILImage.new("RGB", (32, 32), (200, 50, 50))
+        exif = img.getexif()
+        exif[ExifTags.Base.Software] = "TestCamera"
+        img.save(buf, format=fmt, exif=exif, icc_profile=self.icc_bytes)
+        buf.seek(0)
+        return buf
+
+    def test_sync_clean_strips_exif_and_preserves_icc(self):
+        et = SyncExifTool()
+        for fmt, ext in (
+            ("JPEG", ".jpg"),
+            ("PNG", ".png"),
+            ("WEBP", ".webp"),
+            ("AVIF", ".avif"),
+        ):
+            with self.subTest(format=fmt):
+                cleaned = et.clean(
+                    self._build_image_with_exif_and_icc(fmt), f"sample{ext}"
+                )
+                with PILImage.open(cleaned) as result:
+                    self.assertEqual(result.info.get("icc_profile"), self.icc_bytes)
+                    self.assertIsNone(result.getexif().get(ExifTags.Base.Software))
+
+    async def test_async_clean_strips_exif_and_preserves_icc(self):
+        et = AsyncExifTool()
+        cleaned = await et.clean(self._build_image_with_exif_and_icc("JPEG"), "a.jpg")
+        with PILImage.open(cleaned) as result:
+            self.assertEqual(result.info.get("icc_profile"), self.icc_bytes)
+            self.assertIsNone(result.getexif().get(ExifTags.Base.Software))

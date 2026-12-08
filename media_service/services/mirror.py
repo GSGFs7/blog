@@ -22,6 +22,7 @@ from PIL import ImageOps, ImageSequence
 
 from core.hash import calculate_blake3_hash
 from core.r2 import RateLimited, StorageUnavailable
+from media_service.color import is_rgb_icc_profile, prepare_rgb_image_for_encoding
 from media_service.constants import allowed_pil_formats
 from media_service.inspection import inspect_image
 from media_service.models import MirroredImage
@@ -466,17 +467,21 @@ class _ImageNormalizer:
         if not isinstance(loop, int) or loop < 0:
             loop = 0
 
+        icc_profile = opened.info.get("icc_profile")
+        output_icc = icc_profile if is_rgb_icc_profile(icc_profile) else None
+        save_kwargs: dict = {
+            "format": "WEBP",
+            "save_all": True,
+            "append_images": frames[1:],
+            "duration": durations,
+            "loop": loop,
+            "quality": profile.webp_quality,
+            "method": 4,
+            "icc_profile": output_icc,
+        }
+
         output = BytesIO()
-        frames[0].save(
-            output,
-            format="WEBP",
-            save_all=True,
-            append_images=frames[1:],
-            duration=durations,
-            loop=loop,
-            quality=profile.webp_quality,
-            method=4,
-        )
+        frames[0].save(output, **save_kwargs)
         return _NormalizedImage(
             data=output.getvalue(),
             width=frames[0].width,
@@ -513,20 +518,28 @@ class _ImageNormalizer:
                 image = ImageOps.exif_transpose(opened)
                 if image is not opened:
                     stack.callback(image.close)
+                prepared, output_icc, owns_prepared = prepare_rgb_image_for_encoding(
+                    image, opened.info.get("icc_profile")
+                )
+                if owns_prepared:
+                    stack.callback(prepared.close)
                 has_alpha = (
-                    image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info
+                    prepared.mode in {"RGBA", "LA", "PA"}
+                    or "transparency" in prepared.info
                 )
                 converted = stack.enter_context(
-                    image.convert("RGBA" if has_alpha else "RGB")
+                    prepared.convert("RGBA" if has_alpha else "RGB")
                 )
                 fitted = self._resize_image(converted, profile, stack)
+
+                save_kwargs: dict = {
+                    "format": "WEBP",
+                    "quality": profile.webp_quality,
+                    "method": 4,
+                    "icc_profile": output_icc,
+                }
                 output = BytesIO()
-                fitted.save(
-                    output,
-                    format="WEBP",
-                    quality=profile.webp_quality,
-                    method=4,
-                )
+                fitted.save(output, **save_kwargs)
                 return _NormalizedImage(
                     data=output.getvalue(),
                     width=fitted.width,

@@ -1,7 +1,7 @@
 //! Inline parsing state, source mapping, and nested parse sessions.
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell, RefMut};
+use std::cell::{Cell, OnceCell, RefCell, RefMut};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -9,12 +9,40 @@ use std::rc::Rc;
 use super::{InlineRunRunner, RuleSet, ScanHook};
 use crate::MarkdownIt;
 use crate::common::extset::{InlineRootExtSet, RootExtSet};
-use crate::document::{Document, NodeId, Text};
+use crate::document::{Document, NodeChildren, NodeId, Text};
+
+const STACK_RED_ZONE: usize = 64 * 1024;
+const STACK_GROW_SIZE: usize = 1024 * 1024;
 
 // TODO: adjust API visibility
 
 /// Hooks selected once per full source and shared by child sessions.
 type ScanHookCache<'a> = Cow<'a, OnceCell<Vec<ScanHook>>>;
+
+/// Lazily initialized scan cache and preflight flag shared across a root inline
+/// session and its children.
+#[derive(Clone, Default)]
+struct SharedScanSlot {
+    preflight_seen: Cell<bool>,
+    cache: OnceCell<Rc<RefCell<ScanLimitCache>>>,
+}
+
+impl SharedScanSlot {
+    fn from_cache(cache: Rc<RefCell<ScanLimitCache>>) -> Self {
+        Self {
+            preflight_seen: Cell::new(true),
+            cache: OnceCell::from(cache),
+        }
+    }
+}
+
+type SharedScanCache<'a> = Cow<'a, SharedScanSlot>;
+
+#[cold]
+#[inline(never)]
+fn new_scan_limit_cache() -> Rc<RefCell<ScanLimitCache>> {
+    Rc::new(RefCell::new(ScanLimitCache::default()))
+}
 
 /// Mutable state for one inline parsing session.
 ///
@@ -29,6 +57,9 @@ type ScanHookCache<'a> = Cow<'a, OnceCell<Vec<ScanHook>>>;
 pub struct InlineState<'a> {
     /// Markdown source.
     pub(crate) src: Cow<'a, str>,
+
+    /// Minimum allowed byte offset for the active inline session window.
+    pub(crate) pos_min: usize,
 
     /// Current byte offset in `src`, it must respect char boundaries.
     pub(crate) pos: usize,
@@ -49,14 +80,20 @@ pub struct InlineState<'a> {
 
     pub(crate) inline_ext: InlineRootExtSet,
 
-    /// Nesting-limit decisions shared by nested boundary scans.
-    pub(crate) scan_limit_cache: Rc<RefCell<ScanLimitCache>>,
+    /// Nesting-limit decisions and shared caches, allocated lazily on first use.
+    scan_limit_cache: SharedScanCache<'a>,
 
     pub(crate) root_ext: Option<&'a RootExtSet>,
 
     /// Counter used to disable inline linkifier execution
     /// inside raw html and markdown links.
     pub(crate) link_level: i32,
+
+    /// Nesting depth of Markdown link labels (for `in_link()`).
+    pub(crate) markdown_link_depth: u32,
+
+    /// Clamped non-negative nesting depth of raw HTML `<a>` tags (for `in_link()`).
+    pub(crate) html_link_depth: u32,
 
     /// When set, the bracket-based link rules decline to match. Full-link
     /// label scanning handles `[` / `![` itself so it never re-enters the
@@ -72,7 +109,10 @@ pub struct InlineState<'a> {
     scan_hooks: ScanHookCache<'a>,
 
     /// Nodes accumulated for the current inline container; rules append to it.
-    nodes: Vec<NodeId>,
+    nodes: NodeChildren,
+
+    /// Off-AST emphasis delimiter stack for this inline session.
+    pub(in crate::parser::inline) delimiters: super::helpers::emph_pair::PendingDelimiters,
 
     /// Arena shared by nested inline sessions.
     pub document: &'a mut Document,
@@ -91,6 +131,18 @@ impl<'a> InlineState<'a> {
         &self.src[self.pos..self.pos_max]
     }
 
+    /// The already-consumed inline source within the active session window,
+    /// immediately preceding [`remaining`](Self::remaining).
+    pub fn before(&self) -> &str {
+        &self.src[self.pos_min..self.pos]
+    }
+
+    /// The character immediately preceding the current cursor within the active
+    /// session window, or `None` at the start of the window.
+    pub fn prev_char(&self) -> Option<char> {
+        self.before().chars().next_back()
+    }
+
     /// Borrow the current source window and document independently.
     pub fn remaining_and_document(&mut self) -> (&str, &mut Document) {
         (&self.src[self.pos..self.pos_max], &mut *self.document)
@@ -101,12 +153,29 @@ impl<'a> InlineState<'a> {
         self.md
     }
 
+    /// Whether the current inline session is nested inside a Markdown link
+    /// label or an open raw HTML anchor tag (used to prevent nested anchors).
+    pub fn in_link(&self) -> bool {
+        self.markdown_link_depth > 0 || self.html_link_depth > 0
+    }
+
+    /// Document-wide extensions collected during block parsing (for example
+    /// [`ReferenceMap`](crate::reference::ReferenceMap)), if available.
+    pub fn root_ext(&self) -> Option<&'a RootExtSet> {
+        self.root_ext
+    }
+
     /// Extension caches shared by nested sessions over the same source.
     ///
-    /// Keep source-wide data here; range- or link-specific state belongs in
-    /// session scratch. Drop the borrow before starting another session.
+    /// Scope: shared across the root inline session and normal child sessions
+    /// over the same source window, and cleared when the root inline session
+    /// ends. Paired-span boundary probes run against an isolated probe cache
+    /// with its own `shared_ext`, so entries must affect performance only.
+    /// Drop the returned [`RefMut`] before calling
+    /// [`parse_subrange`](Self::parse_subrange) or invoking rules that may
+    /// borrow `shared_ext` again, or borrowing will panic.
     pub fn shared_ext(&self) -> RefMut<'_, InlineRootExtSet> {
-        RefMut::map(self.scan_limit_cache.borrow_mut(), |cache| &mut cache.ext)
+        RefMut::map(self.scan_limit_cache().borrow_mut(), |cache| &mut cache.ext)
     }
 
     /// Register a callback to run after this session's pending text is flushed.
@@ -136,6 +205,24 @@ impl<'a> InlineState<'a> {
     /// limit, the child range is emitted as literal text without running rules.
     pub fn parse_subrange(&mut self, range: Range<usize>) -> Option<Vec<NodeId>> {
         self.parse_child_at(range, self.depth.saturating_add(1), self.link_level, |_| {})
+            .map(NodeChildren::into_vec)
+    }
+
+    /// Like [`parse_subrange`](Self::parse_subrange), but marks the nested
+    /// session as inside a link with the same context as built-in Markdown link
+    /// labels: [`in_link`](Self::in_link) returns `true`, nested bracket links,
+    /// custom rules that check `in_link()`, and `linkify` are suppressed, while
+    /// images and `<autolink>` follow CommonMark/markdown-it.js semantics.
+    pub fn parse_subrange_in_link(&mut self, range: Range<usize>) -> Option<Vec<NodeId>> {
+        self.parse_child_at(
+            range,
+            self.depth.saturating_add(1),
+            self.link_level.saturating_add(1),
+            |child| {
+                child.markdown_link_depth = child.markdown_link_depth.saturating_add(1);
+            },
+        )
+        .map(NodeChildren::into_vec)
     }
 
     pub(in crate::parser) fn parse(
@@ -145,7 +232,7 @@ impl<'a> InlineState<'a> {
         md: &'a MarkdownIt,
         ruleset: &'a RuleSet,
         root_ext: Option<&'a RootExtSet>,
-    ) -> Vec<NodeId> {
+    ) -> NodeChildren {
         #[cfg(not(feature = "sourcemap"))]
         let _ = mapping;
         #[cfg(feature = "sourcemap")]
@@ -157,6 +244,7 @@ impl<'a> InlineState<'a> {
             mapping
         };
         let mut state = Self {
+            pos_min: 0,
             pos: 0,
             pos_max: src.len(),
             src: Cow::Owned(src),
@@ -165,18 +253,22 @@ impl<'a> InlineState<'a> {
             mapping: Cow::Owned(mapping),
             depth: 0,
             inline_ext: InlineRootExtSet::new(),
-            scan_limit_cache: Rc::new(RefCell::new(ScanLimitCache::default())),
+            scan_limit_cache: Cow::Owned(SharedScanSlot::default()),
             root_ext,
             link_level: 0,
+            markdown_link_depth: 0,
+            html_link_depth: 0,
             suppress_bracket_links: false,
             suppress_inline_containers: false,
             ruleset,
             scan_hooks: Cow::Owned(OnceCell::new()),
-            nodes: Vec::new(),
+            nodes: NodeChildren::new(),
+            delimiters: super::helpers::emph_pair::PendingDelimiters::new(),
             document,
             pending_text: None,
         };
         state.trim();
+        state.pos_min = state.pos;
         state.tokenize();
         state.finish()
     }
@@ -186,13 +278,8 @@ impl<'a> InlineState<'a> {
         self.nodes.push(node);
     }
 
-    /// Remove and return the most recently accumulated node.
-    pub(crate) fn pop_node(&mut self) -> Option<NodeId> {
-        self.nodes.pop()
-    }
-
     /// Detach every node at or past `at`, returning them in order.
-    pub(crate) fn split_off_nodes(&mut self, at: usize) -> Vec<NodeId> {
+    pub(crate) fn split_off_nodes(&mut self, at: usize) -> NodeChildren {
         self.nodes.split_off(at)
     }
 
@@ -205,7 +292,7 @@ impl<'a> InlineState<'a> {
         depth: u32,
         link_level: i32,
         configure: impl FnOnce(&mut InlineState<'_>),
-    ) -> Option<Vec<NodeId>> {
+    ) -> Option<NodeChildren> {
         let mut child = self.child_state_at(range, depth, link_level)?;
         configure(&mut child);
         Some(child.run_child_session())
@@ -248,6 +335,7 @@ impl<'a> InlineState<'a> {
 
         let child = InlineState {
             src: Cow::Borrowed(source),
+            pos_min: start,
             pos: start,
             pos_max: end,
             md: self.md,
@@ -255,14 +343,17 @@ impl<'a> InlineState<'a> {
             mapping: Cow::Borrowed(self.mapping.as_ref()),
             depth,
             inline_ext: InlineRootExtSet::new(),
-            scan_limit_cache: Rc::clone(&self.scan_limit_cache),
+            scan_limit_cache: Cow::Borrowed(self.scan_limit_cache.as_ref()),
             root_ext: self.root_ext,
             link_level,
+            markdown_link_depth: self.markdown_link_depth,
+            html_link_depth: self.html_link_depth,
             suppress_bracket_links: self.suppress_bracket_links,
             suppress_inline_containers: self.suppress_inline_containers,
             ruleset: self.ruleset,
             scan_hooks: Cow::Borrowed(self.scan_hooks.as_ref()),
-            nodes: Vec::new(),
+            nodes: NodeChildren::new(),
+            delimiters: super::helpers::emph_pair::PendingDelimiters::new(),
             document: &mut *self.document,
             pending_text: None,
         };
@@ -272,19 +363,63 @@ impl<'a> InlineState<'a> {
         })
     }
 
+    pub(in crate::parser::inline) fn take_delimiters_and_nodes_mut(
+        &mut self,
+    ) -> (
+        &mut Document,
+        &mut NodeChildren,
+        super::helpers::emph_pair::PendingDelimiters,
+    ) {
+        let delimiters = std::mem::take(&mut self.delimiters);
+        (self.document, &mut self.nodes, delimiters)
+    }
+
+    pub(in crate::parser::inline) fn document_and_nodes_mut(
+        &mut self,
+    ) -> (&mut Document, &mut NodeChildren) {
+        (self.document, &mut self.nodes)
+    }
+
     /// Disable containers and switch to probe-scoped caches shared across
     /// pair probes.
-    pub(crate) fn suppress_containers_for_probe(&mut self) {
+    pub(in crate::parser::inline) fn suppress_containers_for_probe(&mut self) {
         if !self.suppress_inline_containers {
             let cache = self
-                .scan_limit_cache
+                .scan_limit_cache()
                 .borrow_mut()
                 .container_probe
-                .get_or_insert_with(|| Rc::new(RefCell::new(ScanLimitCache::default())))
+                .get_or_insert_with(new_scan_limit_cache)
                 .clone();
-            self.scan_limit_cache = cache;
+            self.scan_limit_cache = Cow::Owned(SharedScanSlot::from_cache(cache));
             self.suppress_inline_containers = true;
         }
+    }
+
+    #[inline]
+    pub(in crate::parser::inline) fn scan_limit_cache(&self) -> &Rc<RefCell<ScanLimitCache>> {
+        self.scan_limit_cache
+            .cache
+            .get_or_init(new_scan_limit_cache)
+    }
+
+    #[inline]
+    pub(in crate::parser::inline) fn scan_limit_cache_if_init(
+        &self,
+    ) -> Option<&Rc<RefCell<ScanLimitCache>>> {
+        self.scan_limit_cache.cache.get()
+    }
+
+    /// Whether link preflight should scan directly with `memchr` instead of
+    /// initializing the source-wide indexed cache. Marks the first preflight
+    /// in the shared scan slot so repeated probes on long sources build the
+    /// index once.
+    #[inline]
+    pub(in crate::parser::inline) fn try_direct_link_preflight(&self) -> bool {
+        if self.scan_limit_cache.cache.get().is_some() {
+            return false;
+        }
+        let first = !self.scan_limit_cache.preflight_seen.replace(true);
+        first || self.src.len() <= 256
     }
 
     /// Advance over one checked span without emitting nodes and without
@@ -294,8 +429,22 @@ impl<'a> InlineState<'a> {
     /// rules decline to match while `suppress_bracket_links` is set, so the
     /// link scanner owns nested link/image decisions instead of recursing
     /// through the normal dispatcher.
-    pub(crate) fn probe_token(&mut self) -> Option<usize> {
-        self.probe_token_until(|source| source.len())
+    pub(in crate::parser::inline) fn probe_token(&mut self) -> Option<usize> {
+        self.probe_token_inner(None, |source| source.len())
+            .map(|(len, _)| len)
+    }
+
+    /// Like [`probe_token`](Self::probe_token), but bounds literal-text scans to
+    /// `max_literal_len` bytes of [`remaining`](Self::remaining) so bytes past
+    /// the limit are never re-scanned; opaque constructs still see the full
+    /// window.
+    pub(in crate::parser::inline) fn probe_token_with_literal_limit(
+        &mut self,
+        max_literal_len: usize,
+    ) -> Option<usize> {
+        let limit = self.pos.saturating_add(max_literal_len).min(self.pos_max);
+        debug_assert!(self.src.is_char_boundary(limit));
+        self.probe_token_inner(Some(limit), |source| source.len())
             .map(|(len, _)| len)
     }
 
@@ -303,8 +452,17 @@ impl<'a> InlineState<'a> {
     /// offset returned by `literal_length`; opaque rules keep their full span.
     /// Also reports whether every attempted rule permits reuse of the result
     /// in pair probes, including rules that declined to match.
-    pub(crate) fn probe_token_until(
+    pub(in crate::parser::inline) fn probe_token_until(
         &mut self,
+        literal_length: impl FnOnce(&str) -> usize,
+    ) -> Option<(usize, bool)> {
+        self.probe_token_inner(None, literal_length)
+    }
+
+    #[inline]
+    fn probe_token_inner(
+        &mut self,
+        literal_max: Option<usize>,
         literal_length: impl FnOnce(&str) -> usize,
     ) -> Option<(usize, bool)> {
         if self.pos == self.pos_max {
@@ -319,11 +477,19 @@ impl<'a> InlineState<'a> {
             }
 
             reusable &= entry.pair_probe_reusable;
+            let saved_pos_max = self.pos_max;
+            if entry.literal
+                && let Some(limit) = literal_max
+                && limit < self.pos_max
+            {
+                self.pos_max = limit;
+            }
             let check = |state: &mut InlineState<'_>| entry.check.call(state);
             #[cfg(debug_assertions)]
             let matched = super::validation::check_inline(self, rule_index, check);
             #[cfg(not(debug_assertions))]
             let matched = check(self);
+            self.pos_max = saved_pos_max;
 
             if let Some(mut len) = matched {
                 check_progress(rule_index, self.remaining(), len);
@@ -356,7 +522,7 @@ impl<'a> InlineState<'a> {
     /// Same dispatch as [`probe_token`](Self::probe_token), but literal-text
     /// matches are declined so a boundary scanner can tell a construct apart
     /// from ordinary text without moving the cursor on failure.
-    pub(crate) fn probe_opaque_token(&mut self) -> Option<usize> {
+    pub(in crate::parser::inline) fn probe_opaque_token(&mut self) -> Option<usize> {
         if self.pos == self.pos_max {
             return None;
         }
@@ -387,7 +553,7 @@ impl<'a> InlineState<'a> {
     /// Advance syntax owned by a boundary scanner, retaining literal runs but
     /// ending them at opaque constructs. Session scratch remains available to
     /// subsequent checks (notably the code-span search cache).
-    pub(crate) fn advance_probe(&mut self, len: usize, literal: bool) {
+    pub(in crate::parser::inline) fn advance_probe(&mut self, len: usize, literal: bool) {
         if literal {
             self.push_text(self.pos, self.pos + len);
         } else {
@@ -398,7 +564,18 @@ impl<'a> InlineState<'a> {
 
     /// Advance over one checked span without emitting nodes, for boundary scans.
     pub(crate) fn skip_token(&mut self) -> Option<usize> {
-        stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.skip_token_inner())
+        // Avoid `stacker::maybe_grow`: passing the check body as a closure lets
+        // LLVM outline the closure and inline `stacker::grow` into hot callers.
+        if !stacker::remaining_stack().is_some_and(|bytes| bytes >= STACK_RED_ZONE) {
+            return self.skip_token_on_new_stack();
+        }
+        self.skip_token_inner()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn skip_token_on_new_stack(&mut self) -> Option<usize> {
+        stacker::grow(STACK_GROW_SIZE, || self.skip_token_inner())
     }
 
     pub(crate) fn trailing_text(&self) -> &str {
@@ -428,11 +605,15 @@ impl<'a> InlineState<'a> {
         }
     }
 
+    #[inline]
     pub(crate) fn flush_text(&mut self) {
-        let Some((start, end)) = self.pending_text.take() else {
-            return;
-        };
+        if let Some((start, end)) = self.pending_text.take() {
+            self.flush_text_range(start, end);
+        }
+    }
 
+    #[inline(never)]
+    fn flush_text_range(&mut self, start: usize, end: usize) {
         let text = self
             .document
             .create_node(Text::new(self.src[start..end].to_owned()));
@@ -470,9 +651,13 @@ impl<'a> InlineState<'a> {
 
     /// Whether a source-wide special scan has been abandoned.
     pub(crate) fn special_scan_disabled(&self) -> bool {
-        self.shared_ext()
-            .get::<SpecialScanState>()
-            .is_some_and(|state| state.disabled)
+        self.scan_limit_cache_if_init().is_some_and(|cache| {
+            cache
+                .borrow()
+                .ext
+                .get::<SpecialScanState>()
+                .is_some_and(|state| state.disabled)
+        })
     }
 
     /// Mark source-wide special scans as abandoned.
@@ -490,11 +675,23 @@ impl<'a> InlineState<'a> {
     /// Run this child session to completion and return its nodes.
     ///
     /// Uses session cleanup and a fresh stack segment.
-    fn run_child_session(mut self) -> Vec<NodeId> {
-        stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
-            self.tokenize();
-            self.finish()
-        })
+    fn run_child_session(&mut self) -> NodeChildren {
+        if !stacker::remaining_stack().is_some_and(|bytes| bytes >= STACK_RED_ZONE) {
+            return self.run_child_session_on_new_stack();
+        }
+        self.run_child_session_body()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn run_child_session_on_new_stack(&mut self) -> NodeChildren {
+        stacker::grow(STACK_GROW_SIZE, || self.run_child_session_body())
+    }
+
+    #[inline(always)]
+    fn run_child_session_body(&mut self) -> NodeChildren {
+        self.tokenize();
+        self.finish()
     }
 
     fn trim(&mut self) {
@@ -516,11 +713,11 @@ impl<'a> InlineState<'a> {
             return;
         }
 
+        let runs = self.ruleset.runs.as_slice();
         while self.pos < self.pos_max {
             let marker = self.src[self.pos..self.pos_max].chars().next().unwrap();
             let mut matched = None;
-            for index in 0..self.ruleset.runs.len() {
-                let rule = &self.ruleset.runs[index];
+            for (index, rule) in runs.iter().enumerate() {
                 if !rule.matches_marker(marker) {
                     continue;
                 }
@@ -564,14 +761,14 @@ impl<'a> InlineState<'a> {
                     self.nodes.push(node);
                 }
             } else {
-                let ch = self.src[self.pos..self.pos_max].chars().next().unwrap();
-                let len = ch.len_utf8();
+                let len = marker.len_utf8();
                 self.push_text(self.pos, self.pos + len);
                 self.pos += len;
             }
         }
     }
 
+    #[inline(always)]
     fn skip_token_inner(&mut self) -> Option<usize> {
         if self.pos == self.pos_max {
             return None;
@@ -581,10 +778,11 @@ impl<'a> InlineState<'a> {
         let truncated = if self.depth > self.md.max_nesting {
             // At the nesting limit every scan is treated as truncated; record it
             // so later scans over the same window see the same cutoff.
-            self.scan_limit_cache.borrow_mut().truncated.insert(span);
+            self.scan_limit_cache().borrow_mut().truncated.insert(span);
             true
         } else {
-            self.scan_limit_cache.borrow().truncated.contains(&span)
+            self.scan_limit_cache_if_init()
+                .is_some_and(|cache| cache.borrow().truncated.contains(&span))
         };
         if truncated {
             let len = self.pos_max - self.pos;
@@ -594,8 +792,8 @@ impl<'a> InlineState<'a> {
         }
 
         let marker = self.remaining().chars().next().unwrap();
-        for rule_index in 0..self.ruleset.checks.len() {
-            let entry = &self.ruleset.checks[rule_index];
+        let checks = self.ruleset.checks.as_slice();
+        for (rule_index, entry) in checks.iter().enumerate() {
             if !entry.matches_marker(marker) {
                 continue;
             }
@@ -632,10 +830,11 @@ impl<'a> InlineState<'a> {
         Some(len)
     }
 
-    fn finish(mut self) -> Vec<NodeId> {
+    fn finish(&mut self) -> NodeChildren {
         // Only reuse an owned input buffer; cloning a borrowed parent source
         // for each child range would be quadratic.
-        if self.nodes.is_empty() && matches!(self.src, Cow::Owned(_)) {
+        if self.nodes.is_empty() && self.delimiters.is_empty() && matches!(self.src, Cow::Owned(_))
+        {
             if let Some((start, end)) = self.pending_text.take() {
                 #[cfg(feature = "sourcemap")]
                 let srcmap = self.get_map(start, end);
@@ -654,13 +853,17 @@ impl<'a> InlineState<'a> {
         }
         self.flush_text();
 
+        if !self.delimiters.is_empty() {
+            super::helpers::emph_pair::flush_unmatched_delimiters(self);
+        }
+
         if let Some(callbacks) = self.inline_ext.remove::<FinishCallbacks>() {
             for callback in callbacks.0 {
-                callback(&mut self);
+                callback(self);
             }
         }
 
-        self.nodes
+        std::mem::replace(&mut self.nodes, NodeChildren::new())
     }
 }
 
@@ -682,11 +885,11 @@ struct SpecialScanState {
 /// end is part of every cutoff key so a truncated subrange does not affect a
 /// scan over a different range.
 #[derive(Debug, Default)]
-pub(crate) struct ScanLimitCache {
+pub(in crate::parser::inline) struct ScanLimitCache {
     /// Recognition context for probes with containers disabled.
     container_probe: Option<Rc<RefCell<ScanLimitCache>>>,
-    pub(crate) link_scan: super::helpers::full_link::LinkScanCache,
-    pub(crate) pair_scan: super::helpers::paired_span::PairScanCache,
+    pub(in crate::parser::inline) link_scan: super::helpers::full_link::LinkScanCache,
+    pub(in crate::parser::inline) pair_scan: super::helpers::paired_span::PairScanCache,
     link_close_positions: Option<Vec<usize>>,
     link_target_positions: Option<Vec<usize>>,
     truncated: HashSet<(usize, usize)>,
@@ -696,7 +899,12 @@ pub(crate) struct ScanLimitCache {
 
 impl ScanLimitCache {
     /// Whether a raw `]` exists in `start..end`. Built once per inline source.
-    pub(crate) fn has_link_close(&mut self, source: &str, start: usize, end: usize) -> bool {
+    pub(in crate::parser::inline) fn has_link_close(
+        &mut self,
+        source: &str,
+        start: usize,
+        end: usize,
+    ) -> bool {
         let positions = self
             .link_close_positions
             .get_or_insert_with(|| memchr::memchr_iter(b']', source.as_bytes()).collect());
@@ -705,7 +913,12 @@ impl ScanLimitCache {
     }
 
     /// Whether a raw `(` exists in `start..end`. Built once per inline source.
-    pub(crate) fn has_link_target(&mut self, source: &str, start: usize, end: usize) -> bool {
+    pub(in crate::parser::inline) fn has_link_target(
+        &mut self,
+        source: &str,
+        start: usize,
+        end: usize,
+    ) -> bool {
         let positions = self
             .link_target_positions
             .get_or_insert_with(|| memchr::memchr_iter(b'(', source.as_bytes()).collect());

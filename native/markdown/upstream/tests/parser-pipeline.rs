@@ -197,13 +197,8 @@ fn assert_document_structure(md: &MarkdownIt, source: &str) -> markdown_it::docu
     // parse replaces NUL with U+FFFD.
     let normalized = source.replace('\0', "\u{FFFD}");
     let document = md.parse(source);
-    assert_eq!(document.source(), normalized);
-    let root = document.node(document.root()).cast::<Root>().unwrap();
-    assert_eq!(root.content(), normalized.as_str());
-    assert!(std::ptr::eq(
-        root.content().as_ptr(),
-        document.source().as_ptr(),
-    ));
+    assert_eq!(document.source_len(), normalized.len());
+    assert!(document.node(document.root()).cast::<Root>().is_some());
     let mut stack = Vec::new();
     let mut visited = std::collections::HashSet::new();
     for event in document.events(document.root()) {
@@ -323,7 +318,7 @@ fn consume_only_block_rule_preserves_surrounding_nodes_and_source_maps() {
     struct ConsumeLine;
     impl BlockRule for ConsumeLine {
         fn check(state: &mut BlockState<'_>) -> Option<()> {
-            (state.get_line(state.line) == "%%").then_some(())
+            (state.get_line(state.line()) == "%%").then_some(())
         }
 
         fn run(state: &mut BlockState<'_>) -> Option<(Option<NodeId>, usize)> {
@@ -1060,6 +1055,32 @@ fn deferred_single_placeholder_handles_empty_one_and_many_nodes() {
 }
 
 #[test]
+fn deferred_single_replacement_handles_a_container_cleared_by_an_inline_rule() {
+    use markdown_it::document::NodeId;
+    use markdown_it::parser::inline::{InlineRule, InlineState};
+
+    struct ClearParagraph;
+
+    impl InlineRule for ClearParagraph {
+        const MARKER: char = '@';
+
+        fn run(state: &mut InlineState<'_>) -> Option<(Option<NodeId>, usize)> {
+            let document = &mut state.document;
+            let paragraph = document.children(document.root())[0];
+            for child in document.take_children(paragraph) {
+                document.discard_node(child);
+            }
+            Some((None, 1))
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    md.inline.add_rule::<ClearParagraph>();
+    let document = assert_document_structure(&md, "@");
+    assert_eq!(md.render_document(&document, "html"), "<p></p>\n");
+}
+
+#[test]
 fn deferred_inline_fallback_numbers_footnotes_across_nested_blocks_in_source_order() {
     let mut md = MarkdownIt::empty();
     markdown_it::plugins::cmark::block::blockquote::add(&mut md);
@@ -1138,6 +1159,39 @@ fn direct_image_only_registration_matches_expected_output() {
     markdown_it::plugins::cmark::block::paragraph::add(&mut md);
     markdown_it::plugins::cmark::inline::image::add(&mut md);
     assert_document_valid(&md, "![x](/img)");
+    assert_eq!(
+        md.render("![x](/img)"),
+        "<p><img src=\"/img\" alt=\"x\"></p>\n"
+    );
+    assert_eq!(
+        md.render("![a[b]c](u)"),
+        "<p><img src=\"u\" alt=\"a[b]c\"></p>\n"
+    );
+    assert_eq!(
+        md.render("![a*b[c]d](u)"),
+        "<p><img src=\"u\" alt=\"a*b[c]d\"></p>\n"
+    );
+    assert_eq!(
+        md.render("![a[z] [b](x]y)](u)"),
+        "<p>![a[z] [b](x]y)](u)</p>\n"
+    );
+}
+
+#[test]
+fn direct_link_only_registration_forbids_nested_links_after_bang() {
+    let mut md = MarkdownIt::empty();
+    markdown_it::plugins::cmark::block::paragraph::add(&mut md);
+    markdown_it::plugins::cmark::inline::link::add(&mut md);
+
+    assert_eq!(
+        md.render("[a![b](i)](u)"),
+        "<p>[a!<a href=\"i\">b</a>](u)</p>\n"
+    );
+    let bangs = format!("[a{}*b](u)", "!".repeat(2048));
+    assert_eq!(
+        md.render(&bangs),
+        format!("<p><a href=\"u\">a{}*b</a></p>\n", "!".repeat(2048))
+    );
 }
 
 #[test]
@@ -1772,7 +1826,7 @@ fn direct_core_preparations_share_rule_order_and_lifetime() {
     }
     impl<const AFTER_BLOCK: bool> CoreRule for Preparation<AFTER_BLOCK> {
         fn run(&self, state: &mut CoreState<'_>) {
-            Self::prepare(state.source, state.md, state.root_ext_mut());
+            Self::prepare(state.source(), state.markdown_it(), state.root_ext_mut());
         }
     }
 
@@ -2122,4 +2176,109 @@ fn syntect_runs_automatically_and_observes_runtime_settings() {
             .contains("custom-code")
     );
     assert_document_structure(&md, source);
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn deeply_nested_blockquotes_parse_and_render_on_small_thread_stack() {
+    const DEPTH: usize = 512;
+    let source = format!("{}leaf", "> ".repeat(DEPTH));
+    let html = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut md = MarkdownIt::new();
+            md.max_nesting = DEPTH as u32 + 16;
+            md.render(&source)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        html,
+        format!(
+            "{}<p>leaf</p>\n{}",
+            "<blockquote>\n".repeat(DEPTH),
+            "</blockquote>\n".repeat(DEPTH)
+        )
+    );
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn deeply_nested_images_and_links_parse_on_small_thread_stack() {
+    const DEPTH: usize = 256;
+    let images = format!("{}leaf{}", "![".repeat(DEPTH), "](u)".repeat(DEPTH));
+    let links = format!("{}leaf{}", "[".repeat(DEPTH), "](u)".repeat(DEPTH));
+    let (img_html, link_html) = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut md = MarkdownIt::new();
+            md.max_nesting = DEPTH as u32 + 16;
+            (md.render(&images), md.render(&links))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(img_html, "<p><img src=\"u\" alt=\"leaf\"></p>\n");
+    assert_eq!(
+        link_html,
+        format!(
+            "<p>{}<a href=\"u\">leaf</a>{}</p>\n",
+            "[".repeat(DEPTH - 1),
+            "](u)".repeat(DEPTH - 1)
+        )
+    );
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn deeply_nested_directives_render_on_small_thread_stack() {
+    use markdown_it::plugins::directives::{self, DirectiveKind, DirectiveNode, DirectiveRenderer};
+
+    fn panel(
+        _: DirectiveKind,
+        _: &str,
+        _: &[(String, String)],
+        node: DirectiveNode<'_>,
+        fmt: &mut DirectiveRenderer<'_, '_>,
+    ) {
+        fmt.open("section", node.attrs());
+        fmt.contents(node.children());
+        fmt.close("section");
+        fmt.cr();
+    }
+
+    const DEPTH: usize = 256;
+    let mut source = String::new();
+    for level in (0..DEPTH).rev() {
+        source.push_str(&":".repeat(level + 3));
+        source.push_str("panel\n");
+    }
+    source.push_str("leaf\n");
+    for level in 0..DEPTH {
+        source.push_str(&":".repeat(level + 3));
+        source.push('\n');
+    }
+
+    let html = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut md = MarkdownIt::empty();
+            markdown_it::plugins::cmark::add(&mut md);
+            directives::add(&mut md);
+            directives::add_render(&mut md, DirectiveKind::Container, "panel", panel);
+            md.max_nesting = DEPTH as u32 + 16;
+            md.render(&source)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        html,
+        format!(
+            "{}\n<p>leaf</p>\n{}",
+            "<section>".repeat(DEPTH),
+            "</section>\n".repeat(DEPTH)
+        )
+    );
 }

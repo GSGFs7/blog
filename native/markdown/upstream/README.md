@@ -4,9 +4,9 @@
 > This is a personally maintained fork of
 > [markdown-it-rust/markdown-it](https://github.com/markdown-it-rust/markdown-it).
 
-A Rust-native, AST-first Markdown parser with [markdown-it.js](https://github.com/markdown-it/markdown-it)-compatible rendering.
+A Markdown parser for Rust with a typed, mutable syntax tree and a plugin API for defining custom syntax.
 
-You can check a [demo](https://gsgfs7.github.io/markdown-it-rs/) in your browser.
+Try the [browser demo](https://gsgfs7.github.io/markdown-it-rs/) or read the [API documentation on docs.rs](https://docs.rs/markdown-it-rs).
 
 ## Features
 
@@ -14,18 +14,24 @@ You can check a [demo](https://gsgfs7.github.io/markdown-it-rs/) in your browser
 - Mutable, typed AST
 - Everything is a plugin
 - Optional source maps for parsed nodes
-- Extensible core, block, and inline rule chains
+- Declarative plugin API and extensible core, block, and inline rule chains
+- Experimental [reStructuredText plugin](crates/markdown-it-rs-rst/README.rst) built entirely on public parser APIs
 
 ## Quick start
 
-The `MarkdownItDefault` preset corresponds to markdown-it.js's default syntax:
+Add the crate (imported in Rust as `markdown_it`):
+
+```sh
+cargo add markdown-it-rs
+```
+
+`MarkdownIt::new()` uses the markdown-it.js default preset (use `MarkdownIt::with_preset` for `CommonMark`, `Zero`, or a custom preset):
 
 ```rust
 use markdown_it::MarkdownIt;
-use markdown_it::presets::Preset;
 
 fn main() {
-    let md = MarkdownIt::with_preset(Preset::MarkdownItDefault);
+    let md = MarkdownIt::new();
     let html = md.render("Hello **world**!");
 
     assert_eq!(html, "<p>Hello <strong>world</strong>!</p>\n");
@@ -54,8 +60,7 @@ You can add plugins to it using a declarative high-level API.
 
 ```rust
 use markdown_it::MarkdownIt;
-use markdown_it::parser::inline::helpers::paired_span::{EscapePolicy, PairOptions};
-use markdown_it::plugin::PluginSpec;
+use markdown_it::plugin::{EscapePolicy, PairOptions, PluginSpec};
 
 #[derive(Debug)]
 struct Spoiler;
@@ -66,10 +71,10 @@ fn spoiler() -> PluginSpec {
         .allow_empty(false);
 
     PluginSpec::new("spoiler")
-        .inline_container::<Spoiler>("spoiler")
+        .inline_container::<Spoiler>()
         .marker('|') // tell the parser to pull up this plugin when encounter this
         .parse(move |cx| {
-            cx.consume_part(&options)?; // find "||" pair, advance cursor, and record
+            cx.consume_part(&options)?; // find "||" pair, and advance cursor
             Some(Spoiler)
         })
         .render_html(|_, html| {
@@ -88,13 +93,16 @@ assert_eq!(
 );
 ```
 
-See the `examples/ferris` folder for a detailed guide to the low-level rule API.
+See the `examples/ferris` folder for a detailed guide to the markdown-it style low-level rule API (Core / Inline / Block).
 
 ## Related projects
 
 - [markdown-it.js](https://github.com/markdown-it/markdown-it) — the JavaScript
   reference implementation for this project, with a large ecosystem of
   existing plugins.
+- [Docutils](https://docutils.sourceforge.io/) — a Python toolkit that converts
+  reStructuredText to HTML, LaTeX, and other formats. Its HTML output is used
+  in the RST plugin's differential tests.
 - [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) — a very
   fast Rust CommonMark parser with a pull-style event API.
 - [comrak](https://github.com/kivikakk/comrak) — a Rust port of `cmark-gfm`

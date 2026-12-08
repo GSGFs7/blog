@@ -1,31 +1,19 @@
-use markdown_it::MarkdownIt;
-use markdown_it::document::Node;
-use markdown_it::parser::inline::helpers::emph_pair;
+use markdown_it::plugin::PluginSpec;
 use markdown_it::plugins::directives::{DirectiveKind, DirectiveNode, DirectiveRenderer};
-use markdown_it::render::{NodeRenderer, RenderContext, Writer};
 
 #[derive(Debug)]
 struct InlineSpoiler;
 
-struct InlineSpoilerRenderer;
-
-impl NodeRenderer<InlineSpoiler> for InlineSpoilerRenderer {
-    fn render(
-        &self,
-        node: &Node,
-        _: &InlineSpoiler,
-        context: &mut RenderContext<'_>,
-        output: &mut Writer,
-    ) {
-        output.write_str("<span class=\"heimu\">");
-        context.render_children(node.id(), output);
-        output.write_str("</span>");
-    }
-}
-
-pub(crate) fn add_inline(md: &mut MarkdownIt) {
-    emph_pair::add_with::<'|', 2, true>(md, |document| document.create_node(InlineSpoiler));
-    md.add_renderer::<InlineSpoiler, _>("html", InlineSpoilerRenderer);
+pub(crate) fn inline_plugin() -> PluginSpec {
+    PluginSpec::new("inline_spoiler")
+        .inline_pair::<InlineSpoiler>()
+        .delimiter::<'|', 2, true>()
+        .value(|| InlineSpoiler)
+        .render_html(|_, html| {
+            let children = html.render_children();
+            html.element("span").class("heimu").raw(children);
+        })
+        .finish()
 }
 
 pub(crate) fn render_spoiler(

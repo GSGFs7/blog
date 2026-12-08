@@ -1,34 +1,5 @@
-//! Footnotes.
-//!
-//! This plugin supports named footnotes (`[^1]`) and inline footnotes (`^[2 notes]`).
-//!
-//! Named footnotes:
-//!
-//! ```md
-//! Here is a footnote.[^note]
-//!
-//! [^note]: Footnote text.
-//! ```
-//!
-//! A definition can span multiple lines when continuation lines are indented
-//! by at least 4 spaces or a tab.
-//!
-//! ```md
-//! Here is a footnote.[^note]
-//!
-//! [^note]: First paragraph.
-//!
-//!     Second paragraph.
-//!     - list item
-//! ```
-//!
-//! Inline footnotes use `^[...]`:
-//!
-//! ```md
-//! Here is an inline footnote.^[Inline **markdown** is supported.]
-//! ```
-//!
-//! use this plugin:
+//! Footnotes: named (`[^note]` + `[^note]: ...`, with 4-space/tab multi-line
+//! continuations) and inline (`^[inline **markdown**]`).
 //!
 //! ```rust
 //! let mut md = markdown_it::MarkdownIt::empty();
@@ -362,11 +333,7 @@ impl FootnoteDefinitionScanner {
         if state.line_indent(state.line) >= state.md.max_indent {
             return None;
         }
-        let (normalized, content_start) = Self::scan_line(state.get_line(state.line))?;
-        Some((
-            normalized,
-            state.line_offsets[state.line].first_nonspace + content_start,
-        ))
+        Self::scan_line(state.get_line(state.line))
     }
 }
 
@@ -380,7 +347,7 @@ impl BlockRule for FootnoteDefinitionScanner {
     }
 
     fn run(state: &mut BlockState<'_>) -> Option<(Option<NodeId>, usize)> {
-        let (normalized, content_source_offset) = Self::scan(state)?;
+        let (normalized, content_start) = Self::scan(state)?;
 
         state
             .root_ext
@@ -392,34 +359,18 @@ impl BlockRule for FootnoteDefinitionScanner {
 
         let start_line = state.line;
         let end_line = Self::definition_end(state);
-
-        let old_node = std::mem::replace(
-            &mut state.node,
-            state
-                .document
-                .create_node(FootnoteDefinition::Named(normalized)),
+        let node = state
+            .document
+            .create_node(FootnoteDefinition::Named(normalized));
+        let body_indent = state.block_indent() + FOOTNOTE_INDENT as usize;
+        let _ = state.tokenize_nested_range_with_prefix(
+            node,
+            start_line..end_line,
+            body_indent,
+            |line, _| (line == start_line).then_some(content_start),
         );
-        let old_line_offset = state.line_offsets[start_line].clone();
-        let old_blk_indent = state.blk_indent;
-        let old_line_max = state.line_max;
 
-        state.blk_indent += FOOTNOTE_INDENT as usize;
-        state.line_offsets[start_line].first_nonspace = content_source_offset;
-        state.line_offsets[start_line].content_start = content_source_offset;
-        state.line_offsets[start_line].indent_nonspace = state.blk_indent as i32;
-        state.line = start_line;
-        state.line_max = end_line;
-
-        state.tokenize_nested();
-        let next_line = state.line;
-
-        state.line = start_line;
-        state.line_max = old_line_max;
-        state.blk_indent = old_blk_indent;
-        state.line_offsets[start_line] = old_line_offset;
-
-        let node = std::mem::replace(&mut state.node, old_node);
-        Some((Some(node), next_line - start_line))
+        Some((Some(node), end_line - start_line))
     }
 }
 
@@ -886,6 +837,7 @@ pub struct FootnoteOptions {
     pub backref_aria_label: Option<String>,
 }
 
+/// Register footnotes with [`FootnoteOptions::default`].
 pub fn add(md: &mut MarkdownIt) {
     add_with_options(md, FootnoteOptions::default());
 }

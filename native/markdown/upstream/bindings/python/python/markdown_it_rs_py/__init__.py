@@ -9,9 +9,9 @@ from ._markdown_it_rs_py import (
 
 __all__ = [
     "Ast",
-    "Node",
     "FrontMatter",
     "MarkdownIt",
     "MarkdownOutput",
+    "Node",
     "available_syntax_themes",
 ]

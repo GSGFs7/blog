@@ -161,7 +161,14 @@ class SyncExifTool:
                     shutil.copyfileobj(data, f)
 
                 # execute clean
-                response = self._execute("-all=", tmp_in, "-o", tmp_out)
+                # keep ICC (iPhone/AdobeRGB img may grayer due to ICC missing)
+                response = self._execute(
+                    "-all=",
+                    "--icc_profile:all",
+                    tmp_in,
+                    "-o",
+                    tmp_out,
+                )
 
                 if not os.path.exists(tmp_out):
                     raise RuntimeError(

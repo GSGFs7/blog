@@ -11,7 +11,16 @@ from django.core.files.base import ContentFile
 from PIL import Image as PILImage
 from PIL import ImageFilter
 
-from media_service.constants import RESPONSIVE_IMAGE_WIDTHS, allowed_pil_formats
+from media_service.color import is_rgb_icc_profile, prepare_rgb_image_for_encoding
+from media_service.constants import (
+    AVIF_IMAGE_QUALITY,
+    AVIF_THUMBNAIL_QUALITY,
+    PLACEHOLDER_IMAGE_QUALITY,
+    RESPONSIVE_IMAGE_WIDTHS,
+    THUMBNAIL_MAX_ICC_BYTES,
+    WEBP_IMAGE_QUALITY,
+    allowed_pil_formats,
+)
 from media_service.inspection import inspect_image
 from media_service.models import ImageResource, ImageVariant
 
@@ -56,7 +65,7 @@ def process_image(image_resource_id: int, force: bool = False):
             if force or not image_res_obj.avif_file:
                 try:
                     buffer = BytesIO()  # in memory
-                    save_optimized_image(img, buffer, "AVIF", 80)
+                    save_optimized_image(img, buffer, "AVIF", AVIF_IMAGE_QUALITY)
 
                     data = buffer.getvalue()
                     # filename also use raw image check sum
@@ -80,7 +89,7 @@ def process_image(image_resource_id: int, force: bool = False):
             if force or not image_res_obj.webp_file:
                 try:
                     buffer = BytesIO()
-                    save_optimized_image(img, buffer, "WEBP", 80)
+                    save_optimized_image(img, buffer, "WEBP", WEBP_IMAGE_QUALITY)
 
                     data = buffer.getvalue()
                     filename = f"{image_res_obj.checksum}.webp"
@@ -102,11 +111,31 @@ def process_image(image_resource_id: int, force: bool = False):
             # Thumbnail, AVIF default
             if force or not image_res_obj.thumbnail:
                 try:
-                    thumb_img = img.copy()
+                    thumb_img, _ = _prepare_for_resampling(img, copy=True)
                     thumb_img.thumbnail((300, 300))
-
-                    buffer = BytesIO()
-                    thumb_img.save(buffer, format="AVIF", quality=60)
+                    thumb_icc_source = img.info.get("icc_profile")
+                    prepared_thumb, thumb_icc, owns_thumb = (
+                        prepare_rgb_image_for_encoding(
+                            thumb_img,
+                            thumb_icc_source,
+                            force_srgb=bool(
+                                thumb_icc_source
+                                and len(thumb_icc_source) > THUMBNAIL_MAX_ICC_BYTES
+                            ),
+                        )
+                    )
+                    try:
+                        buffer = BytesIO()
+                        prepared_thumb.save(
+                            buffer,
+                            format="AVIF",
+                            quality=AVIF_THUMBNAIL_QUALITY,
+                            icc_profile=thumb_icc,
+                        )
+                    finally:
+                        if owns_thumb:
+                            prepared_thumb.close()
+                        thumb_img.close()
                     data = buffer.getvalue()
                     filename = f"{image_res_obj.checksum}_thumb.avif"
 
@@ -128,12 +157,37 @@ def process_image(image_resource_id: int, force: bool = False):
 
             if force or not image_res_obj.placeholder:
                 try:
-                    placeholder = img.convert("RGBA")
+                    placeholder, _ = _prepare_for_resampling(img, copy=True)
                     placeholder.thumbnail((32, 32))
-                    placeholder = placeholder.filter(ImageFilter.GaussianBlur(radius=2))
-
-                    buffer = BytesIO()
-                    placeholder.save(buffer, format="WEBP", quality=30)
+                    converted_placeholder, _, owns_converted = (
+                        prepare_rgb_image_for_encoding(
+                            placeholder,
+                            img.info.get("icc_profile"),
+                            force_srgb=True,
+                        )
+                    )
+                    try:
+                        rgba_placeholder = converted_placeholder.convert("RGBA")
+                        try:
+                            blurred = rgba_placeholder.filter(
+                                ImageFilter.GaussianBlur(radius=2)
+                            )
+                            try:
+                                buffer = BytesIO()
+                                blurred.save(
+                                    buffer,
+                                    format="WEBP",
+                                    quality=PLACEHOLDER_IMAGE_QUALITY,
+                                    icc_profile=None,
+                                )
+                            finally:
+                                blurred.close()
+                        finally:
+                            rgba_placeholder.close()
+                    finally:
+                        if owns_converted:
+                            converted_placeholder.close()
+                        placeholder.close()
 
                     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
                     encoded_img = f"data:image/webp;base64,{encoded}"
@@ -192,7 +246,7 @@ def process_responsive_variants(image_resource_id: int):
                     width,
                     ImageVariant.Format.AVIF,
                     "AVIF",
-                    50,
+                    AVIF_IMAGE_QUALITY,
                 )
                 generate_variant(
                     resource,
@@ -200,7 +254,7 @@ def process_responsive_variants(image_resource_id: int):
                     width,
                     ImageVariant.Format.WEBP,
                     "WEBP",
-                    80,
+                    WEBP_IMAGE_QUALITY,
                 )
     except ImageResource.DoesNotExist:
         logger.error(f"Image not found: {image_resource_id}")
@@ -218,6 +272,20 @@ def target_widths(original_width: int) -> list[int]:
     return sorted({min(width, original_width) for width in RESPONSIVE_IMAGE_WIDTHS})
 
 
+def _prepare_for_resampling(
+    source: PILImage.Image, *, copy: bool
+) -> tuple[PILImage.Image, bool]:
+    has_transparency = "transparency" in source.info
+    if source.mode == "L" and has_transparency:
+        return source.convert("LA"), True
+    if source.mode in {"P", "PA", "1"} or (source.mode == "RGB" and has_transparency):
+        has_alpha = source.mode == "PA" or has_transparency
+        return source.convert("RGBA" if has_alpha else "RGB"), True
+    if copy:
+        return source.copy(), True
+    return source, False
+
+
 def save_optimized_image(
     source: PILImage.Image,
     buffer: BytesIO,
@@ -225,15 +293,39 @@ def save_optimized_image(
     quality: int,
     size: tuple[int, int] | None = None,
 ):
+    icc_profile = source.info.get("icc_profile")
+
     if not getattr(source, "is_animated", False):
-        if size is None or source.size == size:
-            source.save(buffer, format=image_format, quality=quality)
-        else:
-            with source.resize(size, PILImage.Resampling.LANCZOS) as resized:
-                resized.save(buffer, format=image_format, quality=quality)
+        prepared, output_icc, owns_prepared = prepare_rgb_image_for_encoding(
+            source, icc_profile
+        )
+        save_kwargs: dict = {
+            "format": image_format,
+            "quality": quality,
+            "icc_profile": output_icc,
+        }
+        try:
+            if size is None or prepared.size == size:
+                prepared.save(buffer, **save_kwargs)
+            else:
+                resample_source, owns_resample = _prepare_for_resampling(
+                    prepared, copy=False
+                )
+                try:
+                    with resample_source.resize(
+                        size, PILImage.Resampling.LANCZOS
+                    ) as resized:
+                        resized.save(buffer, **save_kwargs)
+                finally:
+                    if owns_resample:
+                        resample_source.close()
+        finally:
+            if owns_prepared:
+                prepared.close()
         return
 
     # process animated images
+    output_icc = icc_profile if is_rgb_icc_profile(icc_profile) else None
     original_frame = source.tell()
     frames = []
     durations = []
@@ -255,6 +347,7 @@ def save_optimized_image(
             buffer,
             format=image_format,
             quality=quality,
+            icc_profile=output_icc,
             save_all=len(frames) > 1,
             append_images=frames[1:],
             duration=durations,

@@ -1,4 +1,4 @@
-use super::BlockState;
+use super::{BlockInterrupt, BlockState};
 use crate::document::NodeId;
 
 /// Check the debug-only rule invariants; run length is validated by the
@@ -42,7 +42,16 @@ pub(super) fn check_block(
 
 #[derive(Debug, PartialEq)]
 struct BlockCheckSnapshot {
-    cursor: (usize, usize, usize, Option<u32>, u32, bool),
+    cursor: (
+        usize,
+        usize,
+        usize,
+        usize,
+        Option<u32>,
+        u32,
+        bool,
+        BlockInterrupt,
+    ),
     current_line: Option<(usize, usize, usize, i32)>,
     node_name: &'static str,
     arena_len: usize,
@@ -58,17 +67,19 @@ impl BlockCheckSnapshot {
         Self {
             cursor: (
                 state.line,
+                state.line_min,
                 state.line_max,
                 state.blk_indent,
                 state.list_indent,
                 state.level,
                 state.tight,
+                state.interrupt,
             ),
             current_line: state.line_offsets.get(state.line).map(|line| {
                 (
-                    line.line_start,
-                    line.line_end,
-                    line.first_nonspace,
+                    line.line_start(),
+                    line.line_end(),
+                    line.first_nonspace(),
                     line.indent_nonspace,
                 )
             }),
@@ -94,7 +105,7 @@ mod tests {
     fn block_check_rejects_state_mutation_even_on_no_match() {
         let md = MarkdownIt::empty();
         let source = "hello";
-        let mut document = crate::document::Document::new(source, Root::new(source));
+        let mut document = crate::document::Document::new(Root::new());
         let mut state = BlockState::new(source, &md, &[], &mut document);
         check_block(&mut state, 0, |state| {
             state.blk_indent += 1;

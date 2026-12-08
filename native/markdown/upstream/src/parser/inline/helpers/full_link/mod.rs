@@ -1,34 +1,26 @@
-//! Structure similar to `[link](<to> "stuff")` with configurable prefix.
+//! Internal helper for `[link](<to> "stuff")` and prefixed variants (such as
+//! `![alt](<src> "title")`).
 //!
-//! There are two structures in CommonMark that match this syntax:
-//!  - links - `[text](<href> "title")`
-//!  - images - `![alt](<src> "title")`
-//!
-//! You can add custom rules like `~[foo](<bar> "baz")`. Let us know if
-//! you come up with fun use case to add as an example!
-//!
-//! Add a custom structure by using [add_prefix] function, which takes following arguments:
-//!  - `PREFIX` - marker character before label (`!` in case of images)
-//!  - `ENABLE_NESTED` - allow nested links inside
-//!  - `md` - parser instance
-//!  - `f` - function that should return your custom [NodeId] given href and title
+//! Register bare links with [`add`] and prefixed variants with
+//! [`add_prefix_with_options`].
 //!
 //! Recognition lives in `scan`, which handles brackets and label boundaries
 //! itself. It never calls the bracket link rules through the normal inline
 //! dispatcher; other constructs are advanced through isolated boundary checks.
 //! Confirmed candidates are converted to nodes only afterwards by `candidate`.
-//!
 
 use crate::MarkdownIt;
 use crate::document::{Document, NodeId};
 use crate::parser::inline::{InlineRule, InlineState};
 
+mod cache;
 mod candidate;
 mod config;
 mod reference;
 mod scan;
 mod target;
 
+pub(crate) use self::cache::LinkScanCache;
 use self::candidate::{link_check, link_run};
 use self::config::LinkCfg;
 #[cfg(feature = "linkify")]
@@ -39,15 +31,14 @@ pub(crate) use self::config::{
     LabelContext,
     LinkOptions,
 };
-pub(crate) use self::scan::LinkScanCache;
-pub use self::target::{ParseLinkFragmentResult, parse_link_destination, parse_link_title};
+pub(crate) use self::target::{ParseLinkFragmentResult, parse_link_destination_cow};
 
 /// Register a link rule with an arena node factory.
 ///
 /// Reference links require a matching entry in the document's
 /// [`crate::reference::ReferenceMap`]. Without a match, other inline rules can
 /// still parse the input.
-pub fn add<const ENABLE_NESTED: bool>(
+pub(crate) fn add<const ENABLE_NESTED: bool>(
     md: &mut MarkdownIt,
     factory: fn(&mut Document, Option<String>, Option<String>) -> NodeId,
 ) {
@@ -57,16 +48,8 @@ pub fn add<const ENABLE_NESTED: bool>(
     });
     md.inline.add_rule::<LinkScanner<ENABLE_NESTED>>();
     if !md.inline.has_rule::<LinkScannerEnd>() {
-        md.inline.add_rule::<LinkScannerEnd>();
+        md.inline.add_pair_probe_reusable_rule::<LinkScannerEnd>();
     }
-}
-
-/// Register a prefixed link rule with default parsing behavior.
-pub fn add_prefix<const PREFIX: char, const ENABLE_NESTED: bool>(
-    md: &mut MarkdownIt,
-    factory: fn(&mut Document, Option<String>, Option<String>) -> NodeId,
-) {
-    add_prefix_with_options::<PREFIX, ENABLE_NESTED>(md, LinkOptions::default(), factory);
 }
 
 /// Register a prefixed rule with explicit parsing behavior.
@@ -75,24 +58,23 @@ pub(crate) fn add_prefix_with_options<const PREFIX: char, const ENABLE_NESTED: b
     md: &mut MarkdownIt,
     options: LinkOptions,
     factory: fn(&mut Document, Option<String>, Option<String>) -> NodeId,
-) -> crate::parser::inline::RuleBuilder<'_, crate::parser::inline::RuleEntry> {
+) -> crate::parser::inline::RuleBuilder<'_> {
     md.ext.insert(LinkCfg::<PREFIX> { factory, options });
     if !md.inline.has_rule::<LinkScannerEnd>() {
-        md.inline.add_rule::<LinkScannerEnd>();
+        md.inline.add_pair_probe_reusable_rule::<LinkScannerEnd>();
     }
     md.inline
         .add_rule::<LinkPrefixScanner<PREFIX, ENABLE_NESTED>>()
 }
 
-#[doc(hidden)]
-pub struct LinkScanner<const ENABLE_NESTED: bool>;
+pub(crate) struct LinkScanner<const ENABLE_NESTED: bool>;
 
 impl<const ENABLE_NESTED: bool> InlineRule for LinkScanner<ENABLE_NESTED> {
     const MARKER: char = '[';
     const NAMES: &'static [&'static str] = &["link"];
 
     fn check(context: &mut InlineState<'_>) -> Option<usize> {
-        if context.suppress_bracket_links {
+        if context.suppress_bracket_links || (!ENABLE_NESTED && context.markdown_link_depth > 0) {
             return None;
         }
 
@@ -106,7 +88,7 @@ impl<const ENABLE_NESTED: bool> InlineRule for LinkScanner<ENABLE_NESTED> {
     }
 
     fn run(state: &mut InlineState<'_>) -> Option<(Option<NodeId>, usize)> {
-        if state.suppress_bracket_links {
+        if state.suppress_bracket_links || (!ENABLE_NESTED && state.markdown_link_depth > 0) {
             return None;
         }
 
@@ -119,8 +101,7 @@ impl<const ENABLE_NESTED: bool> InlineRule for LinkScanner<ENABLE_NESTED> {
     }
 }
 
-#[doc(hidden)]
-pub struct LinkPrefixScanner<const PREFIX: char, const ENABLE_NESTED: bool>;
+pub(crate) struct LinkPrefixScanner<const PREFIX: char, const ENABLE_NESTED: bool>;
 
 impl<const PREFIX: char, const ENABLE_NESTED: bool> InlineRule
     for LinkPrefixScanner<PREFIX, ENABLE_NESTED>
@@ -168,10 +149,9 @@ impl<const PREFIX: char, const ENABLE_NESTED: bool> InlineRule
     }
 }
 
-#[doc(hidden)]
 /// this rule makes sure that parser is stopped on "]" character,
 /// but it actually doesn't do anything
-pub struct LinkScannerEnd;
+pub(crate) struct LinkScannerEnd;
 
 impl InlineRule for LinkScannerEnd {
     const MARKER: char = ']';

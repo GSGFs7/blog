@@ -1,6 +1,6 @@
 //! Inline syntax rules and check sessions.
 mod document;
-pub mod helpers;
+pub(crate) mod helpers;
 mod mapping;
 mod parser;
 mod rule;
@@ -178,8 +178,7 @@ fn inline_rule_fns<T: InlineRule>(pair_probe_reusable: bool) -> InlineRuleFns {
 }
 
 #[derive(Clone)]
-#[doc(hidden)]
-pub struct RuleEntry {
+pub(crate) struct RuleEntry {
     fns: InlineRuleFns,
 }
 
@@ -243,15 +242,13 @@ impl InlineParser {
     }
 
     /// Register an inline syntax rule.
-    pub fn add_rule<T: InlineRule>(&mut self) -> RuleBuilder<'_, RuleEntry> {
+    pub fn add_rule<T: InlineRule>(&mut self) -> RuleBuilder<'_> {
         RuleBuilder::new(self.add_rule_entry::<T>(false))
     }
 
     /// Register a rule whose pair probe only depends on the source window and
     /// pending text, with any scratch data affecting performance only.
-    pub(crate) fn add_pair_probe_reusable_rule<T: InlineRule>(
-        &mut self,
-    ) -> RuleBuilder<'_, RuleEntry> {
+    pub(crate) fn add_pair_probe_reusable_rule<T: InlineRule>(&mut self) -> RuleBuilder<'_> {
         RuleBuilder::new(self.add_rule_entry::<T>(true))
     }
 
@@ -281,7 +278,7 @@ impl InlineParser {
         marker: char,
         run: Arc<DynamicRunFn>,
         check: Arc<DynamicCheckFn>,
-    ) -> RuleBuilder<'_, RuleEntry> {
+    ) -> RuleBuilder<'_> {
         self.rules.take();
         self.text_impl = OnceLock::new();
 
@@ -356,7 +353,7 @@ mod scan_hook_tests {
         let mut md = crate::MarkdownIt::empty();
         let _ = md.inline.rules();
         add_scan_hook(&mut md, |_, _, _| true);
-        let mut document = Document::new("", Root::new(""));
+        let mut document = Document::new(Root::new());
         let state = InlineState::new(&mut document, "x", 0, 1, &md, md.inline.rules(), 0, 0);
         assert!(scan_hooks_require_scan(&state, 0, 1));
     }
@@ -368,7 +365,7 @@ mod scan_hook_tests {
         let mut md = crate::MarkdownIt::empty();
         add_scan_hook(&mut md, first);
         add_filtered_scan_hook(&mut md, second, source_filter);
-        let mut document = Document::new("", Root::new(""));
+        let mut document = Document::new(Root::new());
         let rules = md.inline.rules();
         let source = "ab<!x";
         let mut parent = InlineState::new(&mut document, source, 0, source.len(), &md, rules, 0, 0);

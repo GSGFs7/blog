@@ -20,7 +20,7 @@ pub struct PairDelimiter<const MARKER: char, const LENGTH: u8, const SPLIT: bool
 /// Builds one emphasis-style inline pair inside a [`PluginSpec`].
 ///
 /// A pair contains parsed inline children, using the same delimiter
-/// scanner and matching algorithm as [`emph_pair`](crate::parser::inline::helpers::emph_pair).
+/// scanner and matching algorithm as CommonMark emphasis.
 /// [`delimiter`](Self::delimiter), [`value`](Self::value) and
 /// a renderer ([`html_tag`](Self::html_tag), [`render_html`](Self::render_html),
 /// [`render_text`](Self::render_text) or [`render_with`](Self::render_with)) are
@@ -32,7 +32,7 @@ pub struct PairDelimiter<const MARKER: char, const LENGTH: u8, const SPLIT: bool
 #[must_use = "call finish() to add this pair to its plugin"]
 pub struct InlinePairBuilder<T: NodeValue, D = (), V = (), R = ()> {
     plugin: PluginSpec,
-    rule: String,
+    rule: Option<String>,
     value: V,
     render: R,
     renderers: Renderers,
@@ -40,10 +40,10 @@ pub struct InlinePairBuilder<T: NodeValue, D = (), V = (), R = ()> {
 }
 
 impl<T: NodeValue> InlinePairBuilder<T> {
-    pub(in crate::plugin) fn new(plugin: PluginSpec, rule: String) -> Self {
+    pub(in crate::plugin) fn new(plugin: PluginSpec) -> Self {
         Self {
             plugin,
-            rule,
+            rule: None,
             value: (),
             render: (),
             renderers: Renderers::default(),
@@ -53,6 +53,13 @@ impl<T: NodeValue> InlinePairBuilder<T> {
 }
 
 impl<T: NodeValue, D, V, R> InlinePairBuilder<T, D, V, R> {
+    /// Set an optional local name for this rule (used in diagnostics and
+    /// duplicate-rule checks within the owning plugin).
+    pub fn name(mut self, rule: impl Into<String>) -> Self {
+        self.rule = Some(rule.into());
+        self
+    }
+
     /// Set the delimiter, length (1, 2 or 3), and whether it may split words.
     ///
     /// These parameters select the low-level emphasis rule at compile time.
@@ -88,10 +95,7 @@ impl<T: NodeValue, D, V, R> InlinePairBuilder<T, D, V, R> {
         }
     }
 
-    /// Register an HTML callback that can render the pair's children.
-    ///
-    /// Use [`ContainerHtml::render_children`] to render the parsed body.
-    /// Repeated registrations for the same format replace earlier ones.
+    /// Register an HTML callback (use [`ContainerHtml::render_children`] for the body).
     pub fn render_html<F>(self, render: F) -> InlinePairBuilder<T, D, V, WithRenderer>
     where
         F: for<'a, 'b> Fn(&T, &mut ContainerHtml<'a, 'b>) + Send + Sync + 'static,
@@ -99,9 +103,7 @@ impl<T: NodeValue, D, V, R> InlinePairBuilder<T, D, V, R> {
         self.render_with("html", ContainerHtmlRenderer::<F, T, false>::new(render))
     }
 
-    /// Register a plain-text callback that can render the pair's children.
-    ///
-    /// Use [`ContainerText::render_children`] to render the parsed body.
+    /// Register a plain-text callback (use [`ContainerText::render_children`] for the body).
     pub fn render_text<F>(self, render: F) -> InlinePairBuilder<T, D, V, WithRenderer>
     where
         F: for<'a, 'b> Fn(&T, &mut ContainerText<'a, 'b>) + Send + Sync + 'static,
@@ -109,11 +111,7 @@ impl<T: NodeValue, D, V, R> InlinePairBuilder<T, D, V, R> {
         self.render_with("text", ContainerTextRenderer::<F, T, false>::new(render))
     }
 
-    /// Register an HTML renderer that wraps the pair's children in `tag`.
-    ///
-    /// This is a shortcut for [`render_with`](Self::render_with). Existing node
-    /// attributes are written on the tag. The last renderer registered for a
-    /// payload type and format wins.
+    /// Wrap the pair's children in HTML `tag`, preserving node attributes.
     ///
     /// # Panics
     ///
@@ -124,40 +122,9 @@ impl<T: NodeValue, D, V, R> InlinePairBuilder<T, D, V, R> {
         self.render_with("html", InlinePairRenderer { tag })
     }
 
-    /// Register a low-level renderer for an output format.
+    /// Register a low-level [`NodeRenderer`] for `format`.
     ///
-    /// May be called repeatedly for different formats. The last registration
-    /// for a payload type and format wins, just like [`MarkdownIt::add_renderer`].
-    /// The renderer can use [`RenderContext::render_children`] to emit the
-    /// pair's parsed children in the active output format.
-    ///
-    /// ```
-    /// use markdown_it::MarkdownIt;
-    /// use markdown_it::document::Node;
-    /// use markdown_it::render::{NodeRenderer, RenderContext, Writer};
-    /// use markdown_it::plugin::PluginSpec;
-    ///
-    /// #[derive(Debug)]
-    /// struct Spoiler;
-    /// struct SpoilerRenderer;
-    /// impl NodeRenderer<Spoiler> for SpoilerRenderer {
-    ///     fn render(&self, node: &Node, _: &Spoiler, cx: &mut RenderContext<'_>, out: &mut Writer) {
-    ///         out.write_str("<span class=\"spoiler\">");
-    ///         cx.render_children(node.id(), out);
-    ///         out.write_str("</span>");
-    ///     }
-    /// }
-    ///
-    /// let spoiler = PluginSpec::new("spoiler")
-    ///     .inline_pair::<Spoiler>("spoiler")
-    ///     .delimiter::<'|', 2, true>()
-    ///     .value(|| Spoiler)
-    ///     .render_with("html", SpoilerRenderer)
-    ///     .finish();
-    /// let md = MarkdownIt::builder().plugin(spoiler).build();
-    /// assert_eq!(md.render("||**secret**||"),
-    ///     "<p><span class=\"spoiler\"><strong>secret</strong></span></p>\n");
-    /// ```
+    /// Use [`RenderContext::render_children`] to emit the pair's children.
     pub fn render_with<N: NodeRenderer<T>>(
         mut self,
         format: impl Into<String>,
@@ -193,7 +160,7 @@ where
 }
 
 struct ConfiguredInlinePair<T, V, const MARKER: char, const LENGTH: u8, const SPLIT: bool> {
-    rule: String,
+    rule: Option<String>,
     value: V,
     payload: PhantomData<fn() -> T>,
 }
@@ -204,15 +171,14 @@ where
     T: NodeValue,
     V: Fn() -> T + Send + Sync + 'static,
 {
-    fn name(&self) -> &str {
-        &self.rule
+    fn name(&self) -> Option<&str> {
+        self.rule.as_deref()
     }
 
     fn validate(&self) {
-        assert!(
-            !self.rule.is_empty(),
-            "inline pair rule name must not be empty"
-        );
+        if let Some(rule) = &self.rule {
+            assert!(!rule.is_empty(), "inline pair rule name must not be empty");
+        }
         assert!(
             (1..=3).contains(&LENGTH),
             "inline pair delimiter length must be 1, 2 or 3"

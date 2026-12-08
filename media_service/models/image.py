@@ -1,7 +1,10 @@
 import asyncio
 import logging
 import os
+import shutil
+import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 from typing import IO
 
@@ -12,11 +15,14 @@ from django.core.exceptions import ValidationError
 from django.core.files import File
 from django.db import models, transaction
 from PIL import Image as PILImage
-from PIL import ImageOps
+from PIL import ImageOps, JpegImagePlugin
 
 from core.hash import calculate_blake3_hash
 from media_service.constants import (
+    AVIF_MASTER_QUALITY,
+    JPEG_MASTER_FALLBACK_QUALITY,
     RESPONSIVE_IMAGE_WIDTHS,
+    WEBP_MASTER_QUALITY,
 )
 from media_service.exiftool import AsyncExifTool, SyncExifTool
 from media_service.inspection import ImageInspection, ainspect_image, inspect_image
@@ -26,6 +32,22 @@ from .base import BaseModel
 # Create your models here.
 
 logger = logging.getLogger(__name__)
+
+_ICC_SUPPORTED_FORMATS = frozenset({"JPEG", "PNG", "WEBP", "AVIF", "HEIF", "TIFF"})
+_JPEGTRAN_ORIENTATION_ARGS: dict[int, tuple[str, ...]] = {
+    2: ("-flip", "horizontal"),
+    3: ("-rotate", "180"),
+    4: ("-flip", "vertical"),
+    5: ("-transpose",),
+    6: ("-rotate", "90"),
+    7: ("-transverse",),
+    8: ("-rotate", "270"),
+}
+
+
+@lru_cache(maxsize=1)
+def _jpegtran_path() -> str | None:
+    return shutil.which("jpegtran")
 
 
 # image resource upload path. do not make any changes.
@@ -270,7 +292,7 @@ class Image(BaseModel):
             raise
         except Exception as e:
             logger.warning(f"Could not process image: {e}")
-            raise ValidationError("Cloud not normalize image orientation")
+            raise ValidationError("Could not normalize image orientation")
 
         # TODO: some photography may needs keep some EXIF
         # 1. clean metadata
@@ -279,7 +301,7 @@ class Image(BaseModel):
             cleaned_io = cls._process_clean_metadata(
                 content_for_cleaning,
                 filename,
-                pillow_cleaned=normalized_io is not None,
+                already_cleaned=normalized_io is not None,
             )
             del content
         except Exception as e:
@@ -342,7 +364,7 @@ class Image(BaseModel):
             raise
         except Exception as e:
             logger.warning(f"Could not process image: {e}")
-            raise ValidationError("Could not clean image metadata")
+            raise ValidationError("Could not normalize image orientation")
 
         # 1. clean EXIF data
         cleaned_io: BytesIO = None
@@ -350,7 +372,7 @@ class Image(BaseModel):
             cleaned_io = await cls._aprocess_clean_metadata(
                 content_for_cleaning,
                 filename,
-                pillow_cleaned=normalized_io is not None,
+                already_cleaned=normalized_io is not None,
             )
             del content
         except Exception as e:
@@ -385,8 +407,12 @@ class Image(BaseModel):
     # --- verify & normalize ---
 
     # REFAC: tooooooo many indent
-    @staticmethod
-    def _normalize_static_orientation(content: IO[bytes], inspection: ImageInspection):
+    @classmethod
+    def _normalize_static_orientation(
+        cls,
+        content: IO[bytes],
+        inspection: ImageInspection,
+    ):
         if inspection.is_animated:
             if inspection.orientation != 1:
                 # too complex
@@ -398,22 +424,19 @@ class Image(BaseModel):
         if inspection.orientation == 1:
             return None
 
-        content.seek(0)
+        if inspection.image_format == "JPEG":
+            lossless_io = cls._lossless_rotate_jpeg(content, inspection.orientation)
+            if lossless_io is not None:
+                return lossless_io
 
+        content.seek(0)
         try:
             with PILImage.open(content) as source:
+                save_options = cls._build_master_save_options(
+                    source, inspection.image_format
+                )
                 normalized = ImageOps.exif_transpose(source)
                 normalized_io = BytesIO()
-
-                # the options
-                save_options = {}
-                if inspection.image_format == "JPEG":
-                    save_options = {
-                        "quality": 95,
-                        "subsampling": 0,
-                    }
-                elif inspection.image_format in {"AVIF", "WEBP", "HEIF"}:
-                    save_options = {"quality": 95}
 
                 # normalized orientation
                 try:
@@ -443,13 +466,17 @@ class Image(BaseModel):
 
     # --- clean metadata ---
 
-    @staticmethod
-    def _process_clean_metadata_fallback(content: IO[bytes]) -> BytesIO:
+    @classmethod
+    def _process_clean_metadata_fallback(cls, content: IO[bytes]) -> BytesIO:
         content.seek(0)
 
         with PILImage.open(content) as img:
+            image_format = img.format
+            save_options = cls._build_master_save_options(img, image_format)
             cleaned_io = BytesIO()
-            img.save(cleaned_io, quality=100, save_all=True, format=img.format)
+            if getattr(img, "is_animated", False):
+                save_options["save_all"] = True
+            img.save(cleaned_io, format=img.format, **save_options)
 
         cleaned_io.seek(0)
         return cleaned_io
@@ -460,18 +487,17 @@ class Image(BaseModel):
         content: IO[bytes],
         filename: str,
         *,
-        pillow_cleaned: bool = False,
+        already_cleaned: bool = False,
     ) -> BytesIO:
         content.seek(0)
 
-        if SyncExifTool.is_available():
+        if already_cleaned:
+            if not isinstance(content, BytesIO):
+                raise TypeError("Already-cleaned content must be BytesIO")
+            cleaned_io = content
+        elif SyncExifTool.is_available():
             # SyncExifTool, no PIL re-encoding, more efficient
             cleaned_io = SyncExifTool().clean(content, filename=filename)
-        elif pillow_cleaned:
-            # reuse pillow cleaned data
-            if not isinstance(content, BytesIO):
-                raise TypeError("Pillow-cleaned content must be BytesIO")
-            cleaned_io = content
         else:
             # fallback
             cleaned_io = cls._process_clean_metadata_fallback(content)
@@ -485,16 +511,16 @@ class Image(BaseModel):
         content: IO[bytes],
         filename: str,
         *,
-        pillow_cleaned: bool = False,
+        already_cleaned: bool = False,
     ) -> BytesIO:
         content.seek(0)
 
-        if await AsyncExifTool().is_available():
-            cleaned_io = await AsyncExifTool().clean(content, filename)
-        elif pillow_cleaned:
+        if already_cleaned:
             if not isinstance(content, BytesIO):
-                raise TypeError("Pillow-cleaned content must be BytesIO")
+                raise TypeError("Already-cleaned content must be BytesIO")
             cleaned_io = content
+        elif await AsyncExifTool().is_available():
+            cleaned_io = await AsyncExifTool().clean(content, filename)
         else:
             cleaned_io = await asyncio.to_thread(
                 cls._process_clean_metadata_fallback,
@@ -591,3 +617,71 @@ class Image(BaseModel):
             uploader=uploader,
             metadata=metadata,
         )
+
+    # --- helper ---
+
+    @staticmethod
+    def _build_master_save_options(source: PILImage.Image, image_format: str) -> dict:
+        options: dict = {}
+        if image_format == "JPEG":
+            options["optimize"] = True
+            qtables = getattr(source, "quantization", None)
+            if qtables:
+                options["qtables"] = qtables
+            else:
+                options["quality"] = JPEG_MASTER_FALLBACK_QUALITY
+
+            sampling = JpegImagePlugin.get_sampling(source)
+            if sampling != -1:
+                options["subsampling"] = sampling
+        elif image_format == "WEBP":
+            options["quality"] = WEBP_MASTER_QUALITY
+            options["method"] = 4
+        elif image_format in {"AVIF", "HEIF"}:
+            options["quality"] = AVIF_MASTER_QUALITY
+
+        if image_format in _ICC_SUPPORTED_FORMATS:
+            icc_profile = source.info.get("icc_profile")
+            if icc_profile:
+                options["icc_profile"] = icc_profile
+
+        return options
+
+    @staticmethod
+    def _lossless_rotate_jpeg(content: IO[bytes], orientation: int):
+        jpegtran = _jpegtran_path()
+        transform_args = _JPEGTRAN_ORIENTATION_ARGS.get(orientation)
+        if not jpegtran or not transform_args:
+            return None
+
+        content.seek(0)
+        try:
+            raw_bytes = content.read()
+            result = subprocess.run(
+                [
+                    jpegtran,
+                    "-perfect",
+                    "-optimize",
+                    "-copy",
+                    "icc",
+                    *transform_args,
+                ],
+                input=raw_bytes,
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("jpegtran lossless rotation failed: %s", exc)
+            return None
+        finally:
+            content.seek(0)
+
+        if result.returncode != 0 or not result.stdout:
+            logger.debug(
+                "jpegtran lossless rotation skipped (rc=%s): %s",
+                result.returncode,
+                result.stderr.decode("utf-8", errors="ignore").strip(),
+            )
+            return None
+
+        return BytesIO(result.stdout)
