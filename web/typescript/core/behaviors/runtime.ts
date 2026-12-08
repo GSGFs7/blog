@@ -1,126 +1,242 @@
-import { APP_PAGE_EVENT } from "@/core/navigation";
+import { APP_PAGE_EVENT, type PageSwapDetail } from "../navigation/contracts";
+import { isPreserved } from "../navigation/runtime/preservation";
+import { queryAllIncludingRoot } from "./dom";
+import { loadBehavior as defaultLoadBehavior } from "./loader";
+import type {
+  Behavior,
+  BehaviorFactory,
+  BehaviorModuleUrls,
+  BehaviorRuntimeOptions,
+} from "./types";
 
-import type { Behavior, BehaviorContext, BehaviorDefinition, BehaviorFactory } from "./types";
+const BEHAVIOR_SELECTOR = "[data-behavior]";
+const IMAGE_PLACEHOLDER_SELECTOR = "img.image-placeholder";
+const IMAGE_PLACEHOLDER_NAME = "image-placeholder";
 
-const rootContainsSelector = (root: ParentNode, selector: string): boolean => {
-  return (
-    (root instanceof Element && root.matches(selector)) || root.querySelector(selector) !== null
+interface MountedBehavior {
+  readonly target: ParentNode;
+  readonly name: string;
+  readonly controller: AbortController;
+  behavior?: Behavior;
+  token: symbol;
+}
+
+function pageBehaviorModules(document: Document): BehaviorModuleUrls {
+  const registry = document.body?.querySelector<HTMLTemplateElement>(
+    ":scope > template#app-behavior-registry",
   );
-};
+  if (!registry?.dataset.modules) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(registry.dataset.modules) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as BehaviorModuleUrls) : {};
+  } catch (error) {
+    console.error("Failed to parse behavior registry:", error);
+    return {};
+  }
+}
+
+function parseBehaviorNames(element: Element): string[] {
+  const raw = element.getAttribute("data-behavior");
+  if (!raw) {
+    return [];
+  }
+
+  const unique = new Set<string>();
+  for (const token of raw.split(/\s+/)) {
+    if (token) {
+      unique.add(token);
+    }
+  }
+  return [...unique];
+}
+
+function collectTargets(
+  root: ParentNode,
+  modules: BehaviorModuleUrls,
+): Array<{ target: ParentNode; name: string }> {
+  const targets: Array<{ target: ParentNode; name: string }> = [];
+  let hasExplicitImagePlaceholder = false;
+
+  for (const element of queryAllIncludingRoot<HTMLElement>(root, BEHAVIOR_SELECTOR)) {
+    if (element.closest("[data-solid-island]")) {
+      continue;
+    }
+
+    for (const name of parseBehaviorNames(element)) {
+      if (name === IMAGE_PLACEHOLDER_NAME) {
+        hasExplicitImagePlaceholder = true;
+      }
+      targets.push({ target: element, name });
+    }
+  }
+
+  if (
+    !hasExplicitImagePlaceholder &&
+    Object.hasOwn(modules, IMAGE_PLACEHOLDER_NAME) &&
+    queryAllIncludingRoot<HTMLImageElement>(root, IMAGE_PLACEHOLDER_SELECTOR).some(
+      (img) => !img.closest("[data-solid-island]"),
+    )
+  ) {
+    targets.push({ target: root, name: IMAGE_PLACEHOLDER_NAME });
+  }
+
+  return targets;
+}
 
 export function startBehaviorRuntime(
   document: Document,
-  definitions: readonly BehaviorDefinition[],
+  options: BehaviorRuntimeOptions = {},
 ): () => void {
-  // Controller 0: control current runtime lifecycle
+  const loadBehavior = options.loadBehavior ?? defaultLoadBehavior;
   const runtimeController = new AbortController();
+  // mountedByTarget: DOM -> behavior name -> behavior instance
+  const mountedByTarget = new WeakMap<ParentNode, Map<string, MountedBehavior>>();
+  // active: WeakMap can't traverse, this used record all instances
+  const active = new Set<MountedBehavior>();
+  const factoryPromises = new Map<string, Promise<BehaviorFactory>>();
   let stopped = false;
-  let activePageBehaviors:
-    | {
-        controller: AbortController;
-        behaviors: Behavior[];
-      }
-    | undefined;
 
-  const destroyPage = () => {
-    const pageBehaviors = activePageBehaviors;
-    if (!pageBehaviors) {
+  const getFactory = (url: string): Promise<BehaviorFactory> => {
+    let promise = factoryPromises.get(url);
+    if (!promise) {
+      promise = loadBehavior(url).catch((error: unknown) => {
+        factoryPromises.delete(url);
+        throw error;
+      });
+      factoryPromises.set(url, promise);
+    }
+    return promise;
+  };
+
+  // record behavior to mountedByTarget & active
+  const track = (entry: MountedBehavior): void => {
+    let map = mountedByTarget.get(entry.target);
+    if (!map) {
+      map = new Map();
+      mountedByTarget.set(entry.target, map);
+    }
+    map.set(entry.name, entry);
+    active.add(entry);
+  };
+
+  const untrack = (entry: MountedBehavior): void => {
+    active.delete(entry);
+    const map = mountedByTarget.get(entry.target);
+    if (map?.get(entry.name) === entry) {
+      map.delete(entry.name);
+      if (map.size === 0) {
+        mountedByTarget.delete(entry.target);
+      }
+    }
+  };
+
+  const destroyEntry = (entry: MountedBehavior): void => {
+    untrack(entry);
+    entry.controller.abort();
+    if (!entry.behavior) {
       return;
     }
 
-    activePageBehaviors = undefined;
-    pageBehaviors.controller.abort();
-
-    for (let i = pageBehaviors.behaviors.length - 1; i >= 0; i--) {
-      try {
-        pageBehaviors.behaviors[i].destroy?.();
-      } catch (e) {
-        console.error("[Behavior] Failed to destroy behavior:", e);
-      }
+    try {
+      entry.behavior.destroy?.();
+    } catch (e) {
+      console.error(`[Behavior] Failed to destroy behavior '${entry.name}':`, e);
     }
   };
 
-  const mountPage = (root: ParentNode) => {
-    destroyPage();
+  const destroyPage = (preservedRoots: readonly HTMLElement[] = []): void => {
+    const entries = [...active];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.target instanceof Element && isPreserved(entry.target, preservedRoots)) {
+        continue;
+      }
+      destroyEntry(entry);
+    }
+  };
 
-    const pageBehaviors = {
+  const mountTarget = (target: ParentNode, name: string, url: string): void => {
+    if (mountedByTarget.get(target)?.has(name)) {
+      return;
+    }
+
+    // mark
+    const entry: MountedBehavior = {
+      target,
+      name,
       controller: new AbortController(),
-      behaviors: [] as Behavior[],
+      token: Symbol(name),
     };
-    activePageBehaviors = pageBehaviors;
+    const token = entry.token;
+    track(entry);
 
-    // finding marks
-    const matchingDefinitions = definitions.filter(({ selector }) =>
-      rootContainsSelector(root, selector),
-    );
-    const context: BehaviorContext = {
-      document,
-      signal: pageBehaviors.controller.signal,
-    };
-
-    // load the behaviors
-    const mountBehavior = (factory: BehaviorFactory) => {
-      if (
-        stopped ||
-        activePageBehaviors !== pageBehaviors ||
-        pageBehaviors.controller.signal.aborted
-      ) {
-        return;
-      }
-
-      let behavior: Behavior;
-      try {
-        behavior = factory();
-        pageBehaviors.behaviors.push(behavior);
-      } catch (e) {
-        console.error("[Behavior] Failed to create behavior:", e);
-        return;
-      }
-
-      try {
-        behavior.mount(root, context);
-      } catch (e) {
-        console.error("[Behavior] Failed to mount behavior:", e);
-      }
-    };
-
-    for (const definition of matchingDefinitions) {
-      // inline
-      if ("inline" in definition) {
-        mountBehavior(definition.inline);
-        continue;
-      }
-
-      // lazy
-      let loading: Promise<BehaviorFactory>;
-      try {
-        loading = definition.load();
-      } catch (e) {
-        console.error(`[Behavior] Failed to load behavior for ${definition.selector}:`, e);
-        continue;
-      }
-
-      void loading.then(mountBehavior).catch((e) => {
+    void getFactory(url)
+      .then((factory) => {
         if (
           stopped ||
-          activePageBehaviors !== pageBehaviors ||
-          pageBehaviors.controller.signal.aborted
+          entry.controller.signal.aborted ||
+          mountedByTarget.get(target)?.get(name)?.token !== token
         ) {
           return;
         }
-        console.error(`[Behavior] Failed to load behavior for ${definition.selector}:`, e);
+        if (target instanceof Node && !target.isConnected) {
+          destroyEntry(entry);
+          return;
+        }
+
+        // instantiate
+        let behavior: Behavior;
+        try {
+          behavior = factory();
+          entry.behavior = behavior;
+        } catch (e) {
+          console.error(`[Behavior] Failed to create behavior '${name}':`, e);
+          destroyEntry(entry);
+          return;
+        }
+
+        // mount
+        try {
+          behavior.mount(target, { document, signal: entry.controller.signal });
+        } catch (e) {
+          console.error(`[Behavior] Failed to mount behavior '${name}':`, e);
+        }
+      })
+      .catch((e) => {
+        if (stopped || entry.controller.signal.aborted) {
+          return;
+        }
+
+        destroyEntry(entry);
+        console.error(`[Behavior] Failed to load behavior '${name}':`, e);
       });
+  };
+
+  const mountPage = (root: ParentNode): void => {
+    const modules = options.modules ?? pageBehaviorModules(document);
+    for (const { target, name } of collectTargets(root, modules)) {
+      const url = Object.hasOwn(modules, name) ? modules[name] : undefined;
+      if (typeof url !== "string") {
+        continue;
+      }
+      mountTarget(target, name, url);
     }
   };
 
-  document.addEventListener(APP_PAGE_EVENT.beforeSwap, destroyPage, {
-    signal: runtimeController.signal,
-  });
-  document.addEventListener(APP_PAGE_EVENT.afterSwap, (event) => mountPage(event.detail.root), {
-    signal: runtimeController.signal,
-  });
+  document.addEventListener(
+    APP_PAGE_EVENT.beforeSwap,
+    (event: CustomEvent<PageSwapDetail>) => destroyPage(event.detail.preservedRoots),
+    { signal: runtimeController.signal },
+  );
+  document.addEventListener(
+    APP_PAGE_EVENT.afterSwap,
+    (event: CustomEvent<PageSwapDetail>) => mountPage(event.detail.root),
+    { signal: runtimeController.signal },
+  );
 
-  // first exec
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => mountPage(document.body), {
       once: true,

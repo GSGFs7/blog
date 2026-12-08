@@ -193,6 +193,7 @@ async def oauth_callback(
     return HttpResponseRedirect(flow["return_to"])
 
 
+# TODO: sync provider to revoke auth status?
 @oauth_router.get(
     "/me",
     auth=oauth_session,

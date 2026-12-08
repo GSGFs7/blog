@@ -13,9 +13,10 @@ The frontend is server-first and progressively enhanced. Django renders pages, a
 | --- | --- |
 | Page content, reading flow, or basic navigation | Django view and template |
 | Server-backed replacement, pagination, or form response | Django fragment with the existing navigation or HTMX interaction |
-| Small enhancement to existing HTML | `web/typescript/core/behaviors/` |
-| Complex, isolated local state | `web/typescript/islands/` |
-| Interactive Markdown directive | `native/markdown/src/solid_island.rs` plus a client island; `api/markdown/islands.py` loads the music placeholder |
+| Small enhancement to existing HTML | `web/typescript/features/**/*.behavior.ts` declared via `data-behavior` (loaded by `core/behaviors/`) |
+| Shared domain logic/state across behaviors and islands | Framework-free modules in `web/typescript/features/` (bridged into Solid via a thin hook when needed) |
+| Complex, isolated local state | `web/typescript/islands/` (standalone/Markdown widgets) or `web/typescript/features/` (domain-specific islands) |
+| Interactive Markdown directive | `native/markdown/src/solid_island/` plus a client island; `api/markdown/islands.py` loads the music placeholder |
 | Django admin interaction | `web/typescript/admin/` |
 
 Entire pages, article bodies, and basic navigation are not Solid islands.

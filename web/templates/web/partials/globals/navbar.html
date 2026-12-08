@@ -52,10 +52,16 @@
       </div>
 
       {# Avatar #}
-      <div id="site-navbar-avatar" class="site-navbar__avatar-wrap" data-app-preserve>
+      <div
+        id="site-navbar-avatar"
+        class="site-navbar__avatar-wrap"
+        data-app-preserve
+        data-behavior="navbar-avatar"
+      >
         <a
           class="site-navbar__avatar-link"
           href="/login"
+          hx-boost="false"
         >
           {% render_image "https://img.gsgfs.moe/images/raw/e9/21/e9219023195fe475843833018eba1094e7d7793dbc1fcdaa5aae4a2d7f15175c.png" alt="user's avatar" img_class="site-navbar__avatar" loading="eager" sizes="40px" %}
         </a>
@@ -158,6 +164,16 @@
             {{ item.label }}
           </a>
         {% endfor %}
+        <a
+          class="site-mobile-menu__link"
+          href="/login"
+          hx-boost="false"
+          data-behavior="auth-link"
+          data-auth-label="Account"
+          data-login-label="Login"
+        >
+          Login
+        </a>
       </div>
     </div>
   </div>

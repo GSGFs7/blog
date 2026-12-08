@@ -1073,7 +1073,7 @@
   }
 
   /* Annotation */
-  /* web/typescript/core/behaviors/implementations/annotation.ts */
+  /* web/typescript/features/article/annotation.ts */
   .markdown-body .md-note:not(:where([data-solid-island] *)) {
     text-decoration-line: underline;
     text-decoration-style: dashed;

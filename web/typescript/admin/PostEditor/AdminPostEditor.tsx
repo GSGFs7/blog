@@ -2,7 +2,7 @@ import { createEffect, createSignal, onSettled } from "solid-js";
 
 import type { IslandModuleUrls } from "@/types";
 
-const { bootstrap, cleanup } = await import("@/core/bootstrap");
+const { bootstrap, cleanup } = await import("@/core/islands/bootstrap");
 
 type MarkdownPreview = { html: string; island_modules: IslandModuleUrls };
 const emptyPreview: MarkdownPreview = { html: "", island_modules: {} };

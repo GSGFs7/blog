@@ -206,6 +206,32 @@ class UnifiedLoginTests(TestCase):
         self.assertNotIn(OAUTH_IDENTITY_SESSION_KEY, self.client.session)
         self.assertNotIn(OAUTH_FLOW_SESSION_KEY, self.client.session)
 
+    def test_user_page_redirects_unauthenticated_visitor_to_login(self):
+        response = self.client.get(reverse("user"))
+
+        self.assertRedirects(
+            response,
+            f"{reverse('login')}?return_to=%2Fuser",
+            fetch_redirect_response=False,
+        )
+        self.assertEqual(response["X-Page-Cache"], "private")
+
+    def test_user_page_renders_authenticated_oauth_guest(self):
+        identity = self._create_identity()
+        session = self.client.session
+        session[OAUTH_IDENTITY_SESSION_KEY] = identity.pk
+        session.save()
+
+        response = self.client.get(reverse("user"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["X-Page-Cache"], "private")
+        self.assertContains(response, identity.guest.name)
+        self.assertContains(response, identity.guest.email)
+        self.assertContains(response, f"Signed in with {self.provider.name}")
+        self.assertContains(response, 'hx-history="false"')
+        self.assertContains(response, 'data-behavior="logout-form"')
+
     def _create_identity(self):
         guest = Guest.objects.create(
             name="OAuth Visitor",

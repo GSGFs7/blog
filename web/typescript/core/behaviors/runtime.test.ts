@@ -14,59 +14,31 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-test("loads only behaviors matching the current root", async () => {
-  document.body.innerHTML = "<main data-blog-header></main>";
+test("loads only behaviors declared on the current root from the page registry", async () => {
+  document.body.innerHTML = `
+    <main data-behavior="blog-header"></main>
+    <template id="app-behavior-registry" data-modules='{"blog-header":"/b/blog.js","article":"/b/article.js"}'></template>
+  `;
 
   const blogMount = vi.fn();
-  const markdownMount = vi.fn();
-  const blogLoad = vi.fn<() => Promise<BehaviorFactory>>(async () => () => ({
-    mount: blogMount,
-  }));
-  const markdownLoad = vi.fn<() => Promise<BehaviorFactory>>(async () => () => ({
-    mount: markdownMount,
-  }));
-
-  teardown = startBehaviorRuntime(document, [
-    { selector: "[data-blog-header]", load: blogLoad },
-    { selector: ".markdown-body img", load: markdownLoad },
-  ]);
-  await waitForBehaviorMount();
-
-  expect(blogLoad).toHaveBeenCalledOnce();
-  expect(markdownLoad).not.toHaveBeenCalled();
-  expect(blogMount).toHaveBeenCalledOnce();
-  expect(markdownMount).not.toHaveBeenCalled();
-});
-
-test("mounts inline behaviors synchronously without waiting for lazy behaviors", async () => {
-  const inlineMount = vi.fn();
-  const lazyMount = vi.fn();
-  let resolveLazy!: (factory: BehaviorFactory) => void;
-  const lazyLoad = vi.fn(
-    () =>
-      new Promise<BehaviorFactory>((resolve) => {
-        resolveLazy = resolve;
-      }),
-  );
-
-  teardown = startBehaviorRuntime(document, [
-    { selector: "[data-inline]", inline: () => ({ mount: inlineMount }) },
-    { selector: "[data-lazy]", load: lazyLoad },
-  ]);
-  runPageSwap(() => {
-    document.body.innerHTML = "<main data-inline data-lazy></main>";
+  const articleMount = vi.fn();
+  const loadBehavior = vi.fn<(url: string) => Promise<BehaviorFactory>>(async (url) => {
+    if (url === "/b/blog.js") {
+      return () => ({ mount: blogMount });
+    }
+    return () => ({ mount: articleMount });
   });
 
-  expect(inlineMount).toHaveBeenCalledOnce();
-  expect(lazyLoad).toHaveBeenCalledOnce();
-  expect(lazyMount).not.toHaveBeenCalled();
-
-  resolveLazy(() => ({ mount: lazyMount }));
+  teardown = startBehaviorRuntime(document, { loadBehavior });
   await waitForBehaviorMount();
-  expect(lazyMount).toHaveBeenCalledOnce();
+
+  expect(loadBehavior).toHaveBeenCalledTimes(1);
+  expect(loadBehavior).toHaveBeenCalledWith("/b/blog.js");
+  expect(blogMount).toHaveBeenCalledOnce();
+  expect(articleMount).not.toHaveBeenCalled();
 });
 
-test("mounts each lazy behavior as soon as its own chunk loads", async () => {
+test("mounts each behavior as soon as its own module loads", async () => {
   const fastMount = vi.fn();
   const slowMount = vi.fn();
   let resolveSlow!: (factory: BehaviorFactory) => void;
@@ -74,12 +46,19 @@ test("mounts each lazy behavior as soon as its own chunk loads", async () => {
     resolveSlow = resolve;
   });
 
-  teardown = startBehaviorRuntime(document, [
-    { selector: "[data-fast]", load: async () => () => ({ mount: fastMount }) },
-    { selector: "[data-slow]", load: () => slowLoad },
-  ]);
+  const loadBehavior = vi.fn<(url: string) => Promise<BehaviorFactory>>((url) => {
+    if (url === "/b/fast.js") {
+      return Promise.resolve(() => ({ mount: fastMount }));
+    }
+    return slowLoad;
+  });
+
+  teardown = startBehaviorRuntime(document, {
+    modules: { fast: "/b/fast.js", slow: "/b/slow.js" },
+    loadBehavior,
+  });
   runPageSwap(() => {
-    document.body.innerHTML = "<main data-fast data-slow></main>";
+    document.body.innerHTML = '<main data-behavior="fast slow"></main>';
   });
   await waitForBehaviorMount();
 
@@ -102,19 +81,21 @@ test("does not mount a behavior after its page was replaced", async () => {
   const newLoad = new Promise<BehaviorFactory>((resolve) => {
     resolveNew = resolve;
   });
-  const load = vi
-    .fn<() => Promise<BehaviorFactory>>()
-    .mockReturnValueOnce(oldLoad)
-    .mockReturnValueOnce(newLoad);
+  const loadBehavior = vi.fn<(url: string) => Promise<BehaviorFactory>>((url) =>
+    url === "/b/old.js" ? oldLoad : newLoad,
+  );
   const oldMount = vi.fn();
   const newMount = vi.fn();
 
-  teardown = startBehaviorRuntime(document, [{ selector: "[data-behavior]", load }]);
+  teardown = startBehaviorRuntime(document, {
+    modules: { old: "/b/old.js", next: "/b/next.js" },
+    loadBehavior,
+  });
   runPageSwap(() => {
     document.body.innerHTML = '<main data-behavior="old"></main>';
   });
   runPageSwap(() => {
-    document.body.innerHTML = '<main data-behavior="new"></main>';
+    document.body.innerHTML = '<main data-behavior="next"></main>';
   });
 
   resolveOld(() => ({ mount: oldMount }));
@@ -123,4 +104,67 @@ test("does not mount a behavior after its page was replaced", async () => {
 
   expect(oldMount).not.toHaveBeenCalled();
   expect(newMount).toHaveBeenCalledOnce();
+});
+
+test("preserves mounted behaviors inside preservedRoots across page swaps", async () => {
+  document.body.innerHTML = `
+    <div id="keep" data-app-preserve data-behavior="sticky"></div>
+    <main id="page" data-behavior="ephemeral"></main>
+  `;
+
+  const stickyMount = vi.fn();
+  const stickyDestroy = vi.fn();
+  const ephemeralMount = vi.fn();
+  const ephemeralDestroy = vi.fn();
+
+  teardown = startBehaviorRuntime(document, {
+    modules: { sticky: "/b/sticky.js", ephemeral: "/b/ephemeral.js" },
+    loadBehavior: async (url) =>
+      url === "/b/sticky.js"
+        ? () => ({ mount: stickyMount, destroy: stickyDestroy })
+        : () => ({ mount: ephemeralMount, destroy: ephemeralDestroy }),
+  });
+  await waitForBehaviorMount();
+
+  const preserved = document.getElementById("keep")!;
+  expect(stickyMount).toHaveBeenCalledTimes(1);
+  expect(ephemeralMount).toHaveBeenCalledTimes(1);
+
+  runPageSwap(
+    () => {
+      document.getElementById("page")?.remove();
+      const nextPage = document.createElement("main");
+      nextPage.setAttribute("data-behavior", "ephemeral");
+      document.body.append(nextPage);
+    },
+    { preservedRoots: [preserved] },
+  );
+  await waitForBehaviorMount();
+
+  expect(stickyDestroy).not.toHaveBeenCalled();
+  expect(stickyMount).toHaveBeenCalledTimes(1);
+  expect(ephemeralDestroy).toHaveBeenCalledTimes(1);
+  expect(ephemeralMount).toHaveBeenCalledTimes(2);
+});
+
+test("ignores behaviors inside solid islands and mounts implicit image-placeholder", async () => {
+  document.body.innerHTML = `
+    <div data-solid-island="Test">
+      <div data-behavior="inside"></div>
+    </div>
+    <img class="image-placeholder" src="/pic.jpg" alt="pic">
+  `;
+
+  const insideMount = vi.fn();
+  const placeholderMount = vi.fn();
+
+  teardown = startBehaviorRuntime(document, {
+    modules: { inside: "/b/inside.js", "image-placeholder": "/b/placeholder.js" },
+    loadBehavior: async (url) =>
+      url === "/b/inside.js" ? () => ({ mount: insideMount }) : () => ({ mount: placeholderMount }),
+  });
+  await waitForBehaviorMount();
+
+  expect(insideMount).not.toHaveBeenCalled();
+  expect(placeholderMount).toHaveBeenCalledOnce();
 });

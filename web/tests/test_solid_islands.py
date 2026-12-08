@@ -69,7 +69,7 @@ class SolidIslandsTestCase(SimpleTestCase):
     @patch("web.vite_manifest._read_manifest")
     def test_page_registry_includes_only_requested_known_islands(self, load_manifest):
         load_manifest.return_value = {
-            "web/typescript/core/bootstrap.tsx": {
+            "web/typescript/core/islands/bootstrap.tsx": {
                 "file": "bootstrap-111.js",
                 "imports": ["_web-222.js"],
             },
@@ -134,3 +134,72 @@ class SolidIslandsTestCase(SimpleTestCase):
 
         self.assertEqual(template.render(Context()), "<p>Article</p>")
         load_manifest.assert_not_called()
+
+    @override_settings(DEBUG=False, SOLID_ISLANDS_SSR=False, STATIC_URL="/static/")
+    @patch("web.vite_manifest._read_manifest")
+    def test_page_registry_includes_behaviors_and_implicit_image_placeholder(
+        self, load_manifest
+    ):
+        load_manifest.return_value = {
+            "behavior-loader:article": {
+                "file": "behavior-article-111.js",
+                "dynamicImports": [
+                    "web/typescript/features/article/article.behavior.ts"
+                ],
+            },
+            "web/typescript/features/article/article.behavior.ts": {
+                "file": "article.behavior-111.js",
+            },
+            "behavior-loader:mobile-decoration": {
+                "file": "behavior-mobile-decoration-222.js",
+                "dynamicImports": [
+                    "web/typescript/features/common/mobile-decoration.behavior.ts"
+                ],
+            },
+            "web/typescript/features/common/mobile-decoration.behavior.ts": {
+                "file": "mobile-decoration.behavior-222.js",
+            },
+            "behavior-loader:image-placeholder": {
+                "file": "behavior-image-placeholder-333.js",
+                "dynamicImports": [
+                    "web/typescript/features/common/image-placeholder.behavior.ts"
+                ],
+            },
+            "web/typescript/features/common/image-placeholder.behavior.ts": {
+                "file": "image-placeholder.behavior-333.js",
+            },
+            "behavior-loader:unused": {"file": "behavior-unused-999.js"},
+        }
+        template = Template(
+            "{% load solid_islands %}{% island_registry %}"
+            '<article data-behavior="article mobile-decoration unknown">'
+            '<img class="cover image-placeholder" src="/pic.jpg">'
+            "</article>"
+            "{% endisland_registry %}"
+        )
+
+        rendered = template.render(Context())
+
+        load_manifest.assert_called_once()
+        self.assertNotIn("app-island-registry", rendered)
+        self.assertNotIn("behavior-unused-999.js", rendered)
+        for file in (
+            "behavior-article-111.js",
+            "article.behavior-111.js",
+            "behavior-mobile-decoration-222.js",
+            "mobile-decoration.behavior-222.js",
+            "behavior-image-placeholder-333.js",
+            "image-placeholder.behavior-333.js",
+        ):
+            self.assertIn(
+                f'<link rel="modulepreload" href="/static/dist/{file}" crossorigin>',
+                rendered,
+            )
+        self.assertIn(
+            '<template id="app-behavior-registry" '
+            'data-modules="{&quot;article&quot;:&quot;/static/dist/behavior-article-111.js&quot;,'
+            "&quot;mobile-decoration&quot;:&quot;/static/dist/behavior-mobile-decoration-222.js&quot;,"
+            '&quot;image-placeholder&quot;:&quot;/static/dist/behavior-image-placeholder-333.js&quot;}">'
+            "</template>",
+            rendered,
+        )

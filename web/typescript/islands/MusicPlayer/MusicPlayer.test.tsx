@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { cleanup as cleanupIslands } from "@/core/bootstrap";
+import { cleanup as cleanupIslands } from "@/core/islands/bootstrap";
 import { preparePreservation } from "@/core/navigation/runtime/preservation";
 
 import { coverBackground, extractMusicMetadata } from "./metadata";

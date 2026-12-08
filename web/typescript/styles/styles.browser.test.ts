@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "vitest";
 
-import { setupBehaviors } from "@/core/behaviors";
+import { setupTestBehaviors } from "@/core/behaviors/test-utils";
+import createArticleBehavior from "@/features/article/article.behavior";
 
 import "./globals.css";
 import "./markdown.css";
@@ -96,7 +97,7 @@ test("zoomed image inside a spoiler escapes overflow clipping and article backdr
       '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#3b82f6"/></svg>',
     );
   document.body.innerHTML = `
-    <article class="markdown-body backdrop-blur-lg" style="width: 320px; margin: 24px;">
+    <article class="markdown-body backdrop-blur-lg" data-behavior="article" style="width: 320px; margin: 24px;">
       <details class="spoiler" open>
         <summary>spoiler</summary>
         <img id="spoiler-image" src="${svg}" alt="Spoiler" style="width: 160px; height: 120px;">
@@ -117,7 +118,7 @@ test("zoomed image inside a spoiler escapes overflow clipping and article backdr
   expect(initialBackdrop).not.toBe("none");
   expect(getComputedStyle(spoiler).overflow).toBe("hidden");
 
-  teardown = setupBehaviors();
+  teardown = setupTestBehaviors({ article: createArticleBehavior });
   await expect.poll(() => image.classList.contains("is-zoomable")).toBe(true);
   image.click();
 
@@ -148,7 +149,7 @@ test("zoom clone stays aligned with the image while scrolling during close", asy
     );
   document.body.innerHTML = `
     <div style="height: 2000px; padding-top: 300px;">
-      <article class="markdown-body" style="width: 320px; margin: 0 auto;">
+      <article class="markdown-body" data-behavior="article" style="width: 320px; margin: 0 auto;">
         <img id="scroll-image" src="${svg}" alt="Scroll" style="width: 160px; height: 120px;">
       </article>
     </div>
@@ -162,7 +163,7 @@ test("zoom clone stays aligned with the image while scrolling during close", asy
     });
   }
 
-  teardown = setupBehaviors();
+  teardown = setupTestBehaviors({ article: createArticleBehavior });
   await expect.poll(() => image.classList.contains("is-zoomable")).toBe(true);
   image.click();
 

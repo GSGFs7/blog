@@ -47,6 +47,7 @@
   {% with current_layout=layout|default:'article' %}
     <article
       class="markdown-body markdown-body--{{ current_layout }}{% if current_layout == 'article' %} is-decorated{% endif %} mx-auto rounded-xl max-w-5xl backdrop-blur-lg md:border-2 md:border-gray-500/50 p-4 md:p-8"
+      data-behavior="article{% if current_layout == 'article' %} mobile-decoration{% endif %}"
       {% if current_layout == 'article' %}data-mobile-undecorated{% endif %}
     >
       {{ content_html|safe }}

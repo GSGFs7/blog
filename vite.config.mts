@@ -68,10 +68,22 @@ const cssSource = (): Plugin => ({
   },
 });
 
-export function islandLoaders(): Plugin {
-  const suffix = ".island.tsx";
-  const loaderUrl = /^\/@islands\/([A-Za-z][A-Za-z0-9]*)\.js$/;
-  const virtualPrefix = "\0island-loader:";
+interface ModuleLoaderOptions {
+  pluginName: string;
+  patterns: readonly string[];
+  suffix: string;
+  devPrefix: string;
+  namePattern: string;
+  virtualPrefix: string;
+  chunkPrefix: string;
+}
+
+function createModuleLoaders(options: ModuleLoaderOptions): Plugin {
+  const { pluginName, patterns, suffix, devPrefix, namePattern, virtualPrefix, chunkPrefix } =
+    options;
+  const validName = new RegExp(`^${namePattern}$`);
+  const escapedPrefix = devPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const loaderUrl = new RegExp(`^${escapedPrefix}(${namePattern})\\.js$`);
 
   let root: string;
   let isServe = false;
@@ -79,10 +91,11 @@ export function islandLoaders(): Plugin {
 
   const scanSources = () => {
     const discovered = new Map<string, string>();
-    for (const file of globSync(`web/typescript/islands/**/*${suffix}`, { cwd: root }).sort()) {
+    const files = patterns.flatMap((pattern) => globSync(pattern, { cwd: root })).sort();
+    for (const file of files) {
       const name = basename(file, suffix);
-      if (!loaderUrl.test(`/@islands/${name}.js`) || discovered.has(name)) {
-        throw new Error(`Invalid or duplicate island name: ${file}`);
+      if (!validName.test(name) || discovered.has(name)) {
+        throw new Error(`Invalid or duplicate ${chunkPrefix} name: ${file}`);
       }
       discovered.set(name, file);
     }
@@ -90,7 +103,7 @@ export function islandLoaders(): Plugin {
   };
 
   return {
-    name: "island-loaders",
+    name: pluginName,
     configResolved(config) {
       root = config.root;
       isServe = config.command === "serve";
@@ -106,7 +119,7 @@ export function islandLoaders(): Plugin {
         this.emitFile({
           type: "chunk",
           id: virtualPrefix + name,
-          name: `island-${name}`,
+          name: `${chunkPrefix}-${name}`,
           preserveSignature: "strict",
         });
       }
@@ -134,6 +147,30 @@ export function islandLoaders(): Plugin {
       }
     },
   };
+}
+
+export function islandLoaders(): Plugin {
+  return createModuleLoaders({
+    pluginName: "island-loaders",
+    patterns: ["web/typescript/islands/**/*.island.tsx", "web/typescript/features/**/*.island.tsx"],
+    suffix: ".island.tsx",
+    devPrefix: "/@islands/",
+    namePattern: "[A-Za-z][A-Za-z0-9]*",
+    virtualPrefix: "\0island-loader:",
+    chunkPrefix: "island",
+  });
+}
+
+export function behaviorLoaders(): Plugin {
+  return createModuleLoaders({
+    pluginName: "behavior-loaders",
+    patterns: ["web/typescript/features/**/*.behavior.ts"],
+    suffix: ".behavior.ts",
+    devPrefix: "/@behaviors/",
+    namePattern: "[a-z][a-z0-9-]*",
+    virtualPrefix: "\0behavior-loader:",
+    chunkPrefix: "behavior",
+  });
 }
 
 function getPort(value: string | undefined, defaultPort: number): number {
@@ -169,6 +206,7 @@ export default defineConfig(({ command, isSsrBuild, mode }) => {
     base: command === "build" ? "./" : "/",
     plugins: [
       !isSsrBuild && islandLoaders(),
+      !isSsrBuild && behaviorLoaders(),
       !isSsrBuild && tailwindcss(),
       solidPlugin({
         ssr: true,

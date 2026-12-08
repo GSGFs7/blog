@@ -11,14 +11,11 @@ export interface Behavior {
 
 export type BehaviorFactory = () => Behavior;
 
-export interface InlineBehavior {
-  selector: string;
-  inline: BehaviorFactory;
-}
+export type BehaviorModuleUrls = Readonly<Record<string, string>>;
 
-export interface LazyBehavior {
-  selector: string;
-  load: () => Promise<BehaviorFactory>;
-}
+export type BehaviorLoader = (url: string) => Promise<BehaviorFactory>;
 
-export type BehaviorDefinition = InlineBehavior | LazyBehavior;
+export interface BehaviorRuntimeOptions {
+  modules?: BehaviorModuleUrls;
+  loadBehavior?: BehaviorLoader;
+}

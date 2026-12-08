@@ -22,13 +22,14 @@
 ## Behaviors
 
 - A behavior's `mount()` may run on the initial document and repeatedly after `app:after-swap`; it must be safe to run more than once.
-- Add shared DOM enhancements through `web/typescript/core/behaviors/` and register them in `core/behaviors/registry.ts`. Article links are enhanced synchronously. Other article-only behaviors load from `article.ts` when their selectors match.
-- Use the behavior runtime's abort signal for listeners and do not mutate a subtree owned by a Solid island.
+- Add domain DOM enhancements as `web/typescript/features/**/*.behavior.ts` (default-exporting a `BehaviorFactory`) and declare them in HTML with `data-behavior="<name>"` (space-separated for multiple). Keep `core/behaviors/` strictly as the framework-free runtime engine without a static registry.
+- Use the behavior runtime's abort signal for listeners, respect `data-app-preserve` preserved subtrees across swaps, and do not mutate a subtree owned by a Solid island.
 
 ## Solid islands
 
-- Default-export islands mounted from HTML in `web/typescript/islands/**/Name.island.tsx`. Vite discovers them by filename, and Django sends module URLs for the island names present in each page or Markdown preview.
+- Default-export islands mounted from HTML in `web/typescript/{islands,features}/**/Name.island.tsx`. Standalone/Markdown directive widgets live under `islands/`; domain-specific interactive islands live under `features/`. Vite discovers them by filename, and Django sends module URLs for the island and behavior names present in each page or Markdown preview.
 - Provide a colocated `Name.ssr.ts` definition when rendering a template island with `{% solid_island %}`. The definition can supply placeholder props.
+- Shared domain modules (such as `features/auth/session.ts`) must stay framework-free; bridge them into Solid islands through a thin Solid hook (such as `features/auth/use-session.ts`) rather than mounting Solid inside a behavior.
 - Markdown directive islands are client-rendered. Define allowed directives and props in `native/markdown/src/solid_island.rs` and preserve the sanitizer boundary. Music uses a build-time placeholder loaded by `api/markdown/islands.py`; the client replaces it rather than hydrating it.
 
 ## Styling boundaries

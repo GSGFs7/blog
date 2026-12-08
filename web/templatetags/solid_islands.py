@@ -7,7 +7,7 @@ from django.conf import settings
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
-from web.island_assets import island_registry_assets
+from web.island_assets import page_registry_assets
 
 register = template.Library()
 
@@ -50,18 +50,31 @@ def solid_island(name: str, **props):
 
 @register.simple_block_tag
 def island_registry(content: SafeString):
-    assets = island_registry_assets(content)
-    if not assets.modules:
+    assets = page_registry_assets(content)
+    if not assets.islands and not assets.behaviors:
         return content
 
-    preloads = format_html_join(
-        "",
-        '<link rel="modulepreload" href="{}" crossorigin>',
-        ((url,) for url in assets.preloads),
-    )
-    return format_html(
-        '{}{}<template id="app-island-registry" data-modules="{}"></template>',
-        content,
-        preloads,
-        json.dumps(assets.modules, separators=(",", ":")),
-    )
+    parts: list[SafeString] = [content]
+    if assets.preloads:
+        parts.append(
+            format_html_join(
+                "",
+                '<link rel="modulepreload" href="{}" crossorigin>',
+                ((url,) for url in assets.preloads),
+            )
+        )
+    if assets.islands:
+        parts.append(
+            format_html(
+                '<template id="app-island-registry" data-modules="{}"></template>',
+                json.dumps(assets.islands, separators=(",", ":")),
+            )
+        )
+    if assets.behaviors:
+        parts.append(
+            format_html(
+                '<template id="app-behavior-registry" data-modules="{}"></template>',
+                json.dumps(assets.behaviors, separators=(",", ":")),
+            )
+        )
+    return mark_safe("".join(parts))

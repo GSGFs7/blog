@@ -23,7 +23,7 @@ def session_identity(session: SessionBase) -> OAuthIdentity | None:
         return None
 
     identity = (
-        OAuthIdentity.objects.select_related("guest", "provider")
+        OAuthIdentity.objects.select_related("guest", "guest__avatar", "provider")
         .defer("access_token", "refresh_token", "extra_data")
         .filter(pk=identity_id)
         .first()
@@ -39,7 +39,7 @@ async def asession_identity(session: SessionBase) -> OAuthIdentity | None:
         return None
 
     identity = await (
-        OAuthIdentity.objects.select_related("guest", "provider")
+        OAuthIdentity.objects.select_related("guest", "guest__avatar", "provider")
         .defer("access_token", "refresh_token", "extra_data")
         .filter(pk=identity_id)
         .afirst()

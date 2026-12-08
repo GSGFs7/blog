@@ -2,71 +2,57 @@
 
 ## System model
 
-This is not a single SPA. Django renders pages, a protocol-driven navigation layer selects an HTMX or Native Navigation API adapter per deployment mode, Solid powers on-demand interactive islands, and Vite builds client and SSR assets.
+Server-first Django templates with progressive enhancement: a protocol-driven navigation layer picks HTMX or the Native Navigation API, behaviors enhance DOM fragments on demand, Solid powers isolated interactive islands, and Vite builds client and SSR assets.
 
-The frontend invariants are listed in [web/AGENTS.md](../../../../web/AGENTS.md). The sections below describe the implementation details behind those invariants.
-
-`web/static/dist/` and `web/static/ssr/` contain generated build output; source files never reference these directories or their filenames.
+Frontend invariants live in [web/AGENTS.md](../../../../web/AGENTS.md). `web/static/dist/` and `web/static/ssr/` are generated build outputs and must never be referenced from source files.
 
 ## Ownership map
 
 | Location | Responsibility |
 | --- | --- |
-| `web/urls.py`, `web/views/` | Page routes, server data, and template responses |
-| `web/templates/web/layout/base.html` | Shell, Vite entries, protocol metadata, and HTMX wiring |
-| `web/templates/web/pages/` | Server-rendered page bodies |
-| `web/templates/web/partials/` | Reusable template fragments |
-| `web/typescript/core/behaviors/` | Framework-free DOM enhancements |
-| `web/typescript/core/navigation/` | Navigation facade, contracts, policy, runtime, and adapters |
-| `web/typescript/core/bootstrap.tsx` | Island mount/hydrate runtime and lifecycle wiring |
-| `web/typescript/core/lazy-islands.ts` | On-demand Solid runtime loading |
-| `web/typescript/islands/` | Self-contained Solid components |
-| `web/typescript/ssr.tsx` | SSR manifest and hydration-script entry |
-| `web/typescript/admin/` | Django admin enhancements |
-| `web/typescript/styles/` | CSS entries composed by Vite |
+| `web/urls.py`, `web/views/` | Page routes, server data, template responses |
+| `web/templates/web/{layout,pages,partials}/` | Base shell (`base.html`), page bodies, reusable fragments |
+| `web/island_assets.py`, `web/templatetags/solid_islands.py` | HTML scanning (`data-solid-island`, `data-behavior`, `img.image-placeholder`), registry templates, `modulepreload` hints |
 | `web/context_processors.py` | Navigation build ID, mode, and version |
-| `api/markdown/markdown_it.py` | Python integration with the native Markdown renderer |
-| `api/markdown/islands.py` | Loading the built music placeholder |
-| `native/markdown/src/solid_island.rs` | Allowed directive components and props, island rewriting, and music placeholder insertion |
-| `native/markdown/src/sanitizer.rs` | Markdown HTML sanitization |
-| `vite.config.mts` | Development server and client/SSR builds |
+| `web/typescript/core/behaviors/` | Framework-free behavior runtime and dynamic loader |
+| `web/typescript/core/islands/` | Island lazy entry (`lazy.ts`), mount/hydrate runtime (`bootstrap.tsx`), dynamic loader (`loader.ts`) |
+| `web/typescript/core/navigation/` | Navigation facade, contracts, route policy, runtime, and adapters |
+| `web/typescript/core/http/` | Shared HTTP helpers (CSRF cookie lookup) |
+| `web/typescript/features/` | Domain `*.behavior.ts`, framework-free domain modules + thin Solid hooks, domain `*.island.tsx` |
+| `web/typescript/islands/` | Standalone and Markdown directive `*.island.tsx` (with optional colocated `*.ssr.ts`) |
+| `web/typescript/ssr.tsx` | SSR manifest and hydration-script entry |
+| `web/typescript/admin/`, `web/typescript/styles/` | Django admin UI and Vite CSS entries |
+| `api/markdown/{markdown_it,islands}.py` | Native Markdown bridge and built music placeholder loader |
+| `native/markdown/src/{solid_island/,sanitizer.rs}` | Directive allowlist/rewriting, music placeholder injection, HTML sanitization |
+| `vite.config.mts` | Dev server, `islandLoaders()`/`behaviorLoaders()` plugins, client and SSR builds |
 
 ## Rendering and navigation lifecycle
 
-The initial request flows from `web/urls.py` and `web/views/`, through a Django template extending `base.html`, to readable HTML. `web/typescript/index.tsx` then calls `setupNavigation()`, `setupBehaviors()`, and `setupLazyIsland()`. HTMX and Solid load dynamically only when their modes or markup require them.
+Django renders readable HTML from `base.html`, then `web/typescript/index.tsx` calls `setupBehaviors()`, `setupNavigation()`, and `setupLazyIsland()`. HTMX and Solid are only imported dynamically when required.
 
-All adapters report through the same events:
+All adapters emit the same lifecycle events (and `app:navigation-error` with a phase on failure):
 
 ```text
-app:navigation-start
-  -> app:before-swap
-  -> body swap
-  -> app:after-swap
-  -> app:navigation-end
+app:navigation-start -> app:before-swap -> body swap -> app:after-swap -> app:navigation-end
 ```
 
-Failures emit `app:navigation-error` with a phase. Before a swap, islands are cleaned up, behaviors destroyed, and the leave transition started. After it, behaviors and islands remount and the enter transition starts.
-
-`page-navigation-mode` is `auto`, `native`, or `htmx`. Auto prefers the Navigation API and falls back to HTMX. Native requires that API. HTMX always loads the HTMX adapter. If no adapter applies, normal full-page navigation remains available.
-
-`core/navigation/policy/route-policy.ts` is the single source of URL and source eligibility (reserved prefixes, feed, Markdown, and non-HTML routes excluded). Both adapters validate the page protocol. The native adapter additionally validates origin, status, content type, content disposition, `body.site-body`, a single title, and dynamic-head markers. Validation or swap failures use full navigation.
-
-The dynamic head lies between `app-dynamic-head-start` and `app-dynamic-head-end` in `base.html`; templates extend it through `extra_head` and `seo_head`.
+- **Swap lifecycle**: `before-swap` tears down islands and behaviors outside `data-app-preserve` subtrees (`preservedRoots`) and starts the leave transition; `after-swap` mounts newly swapped targets while keeping preserved subtrees intact, then starts the enter transition.
+- **Adapter modes**: `page-navigation-mode` is `auto` (Navigation API with HTMX fallback), `native`, or `htmx`. When no adapter applies, normal full-page navigation works.
+- **Eligibility & validation**: `core/navigation/policy/route-policy.ts` centrally excludes non-swappable routes (reserved prefixes, feed, Markdown, non-HTML). Both adapters validate page protocol headers/meta; the native adapter also checks origin, status, content type/disposition, `body.site-body`, single `<title>`, and dynamic-head markers (`app-dynamic-head-start`/`end`, extended via `extra_head`/`seo_head`). Any failure falls back to full navigation.
 
 ## Behaviors
 
-Behaviors are registered in `core/behaviors/index.ts`. Their `mount(root, context)` runs on the initial document and again after every swap, so mounting is idempotent. Behaviors query only their root and descendants, register listeners with `context.signal`, and release global state, temporary DOM, and timers in `destroy()`. Nodes inside `[data-solid-island]` belong to Solid islands and are not processed by behaviors.
+- **Discovery & loading**: Behaviors live in `web/typescript/features/**/*.behavior.ts` (default-exporting a `BehaviorFactory`) and are declared in HTML with space-separated `data-behavior="<name>"` (plus implicit `image-placeholder` when `img.image-placeholder` is present). Vite's `behaviorLoaders()` serves `/@behaviors/<name>.js` in dev and emits `behavior-<name>` chunks in prod; `{% island_registry %}` injects `modulepreload` hints and `<template id="app-behavior-registry" data-modules="...">`.
+- **Runtime rules**: `core/behaviors/runtime.ts` loads factories lazily and tracks instances per target element and name. `mount(root, context)` must be idempotent, scope queries to `root`, bind listeners with `context.signal`, and clean up global state/DOM/timers in `destroy()`. Nodes inside `[data-solid-island]` are ignored.
+- **Shared domain state**: Keep shared modules (e.g. `features/auth/session.ts`) framework-free and expose them to Solid islands via thin hooks (e.g. `features/auth/use-session.ts`).
 
 ## Solid islands and SSR
 
-The client registry is `web/typescript/islands/index.ts`, with dynamic imports keeping Solid and island code out of the first bundle. `core/lazy-islands.ts` scans for `[data-solid-island]` before loading the runtime. Containers use `data-solid-island`, JSON `data-props`, and optionally `data-solid-ssr`. SSR containers hydrate; hydration failure falls back to client rendering.
-
-Template islands are registered in both the client registry and `web/typescript/islands/ssr_registry.ts`, and rendered with `{% solid_island "Name" key=value %}`. SSR generation supplies safe placeholder props for components that need them. Client-only islands cannot use this tag in production. `Counter` and `WIP` support hydration; `PythonREPL`, `Chart`, and `MusicDock` are client-only. `MusicTrack` is registered separately in `STATIC_COMPONENTS`: Solid renders its initial state inside `NoHydration` into the manifest's `staticIslands` section. Python supplies this trusted build output to the native Markdown renderer, which inserts it after sanitizing user HTML. The wrapper has no `data-solid-ssr`, so the client replaces the placeholder rather than hydrating it. Music styles stay in the initial Markdown CSS bundle to reserve space before JavaScript loads.
-
-Markdown directives are a fixed set of named mappings in `native/markdown/src/solid_island.rs` (`Component::from_directive`): `counter` to `Counter`, `python-wasm` and `python-repl` to `PythonREPL`, `python-playground` to `PythonPlayground`, `chart` and `charts` to `Chart`, and `music` to `MusicTrack`, which only forwards its `src`. Component names are never taken from user input. Required elements and `data-*` attributes stay within the sanitizer allowlist in `native/markdown/src/sanitizer.rs`, and directive URLs stay within the origins the CSP allows (music playback and metadata need them under `media-src` and `connect-src`).
+- **Discovery & mounting**: Islands default-export from `web/typescript/{islands,features}/**/Name.island.tsx` (`islands/` for standalone/Markdown widgets, `features/` for domain islands like `Comment`). Vite's `islandLoaders()` emits `/@islands/<Name>.js` / `island-<Name>` chunks, and `{% island_registry %}` emits `modulepreload` hints and `<template id="app-island-registry" data-modules="...">`. `core/islands/lazy.ts` loads `core/islands/bootstrap.tsx` only when `[data-solid-island]` exists. Containers use `data-solid-island`, JSON `data-props`, and optional `data-solid-ssr` (hydrates, falling back to CSR on error).
+- **Template SSR & static placeholders**: `{% solid_island "Name" ... %}` requires a colocated `Name.ssr.ts` discovered by `ssr.tsx` (`import.meta.glob` over `islands/` and `features/`). Hydrated template islands include `Counter` and `WIP`. `MusicTrack.ssr.ts` sets `static: true` to emit `NoHydration` markup into `staticIslands`; Python passes it to the native Markdown renderer post-sanitization, and the client replaces (not hydrates) it. Keep music and `ModelViewer` placeholder styles in `markdown.css` to prevent layout shift.
+- **Markdown directives**: `native/markdown/src/solid_island/component.rs` (`Component::from_directive`) maps a fixed allowlist (`counter`, `python-wasm`/`python-repl`, `python-playground`, `chart`/`charts`, `music`, `model`) to client-rendered islands and allowed props. Required markup stays within `sanitizer.rs`, and media/metadata URLs must satisfy CSP `media-src`/`connect-src`.
 
 ## Styles, assets, and builds
 
-Shared style entries live in `web/typescript/styles/` and are declared in `vite.config.mts`. `globals.css` composes Tailwind, layout, navbar, and footer styles; `font.css` bundles fonts; `markdown.css` is article-specific. Templates load entries with `{% vite_asset %}`. The early `core/theme.ts` entry is separate to prevent theme flash. The `dark:` variant is bound to the `.dark` class by the `@custom-variant` in `globals.css`, matching the server-rendered `<html class="dark">` and `core/theme.ts`; without it, styles fall back to `prefers-color-scheme` and light-preference visitors lose the dark-theme styles. Body copy uses `--font-sans` (LXGW WenKai Screen); small UI text (spoiler summaries, the music cards and dock) uses `font-family: system-ui, sans-serif` because the kai face is hard to read at small sizes.
-
-The client entries are `index`, `loadTheme`, `globalCss`, `fontCss`, `markdownCss`, and `admin`; SSR uses `ssr`. `pnpm build:all` builds the client and SSR assets and runs `collectstatic`. SSR generation writes `solid-islands.json` and `solid-hydrate-script.js`. Markdown rendering, its Python tests, and the music placeholder browser tests consume the SSR build output. The card's initial markup is embedded in stored article HTML, so regenerated build output requires regenerating stored articles.
+- **Styles**: `web/typescript/styles/` defines `globals.css` (Tailwind, layout, navbar, footer), `font.css`, and `markdown.css`, loaded via `{% vite_asset %}`. `core/theme.ts` loads early to prevent theme flash. `globals.css` binds `dark:` to `.dark` via `@custom-variant` to match `<html class="dark">`. Body copy uses `--font-sans` (LXGW WenKai Screen); small UI text uses `system-ui, sans-serif` for legibility.
+- **Entries & builds**: Client entries are `index`, `loadTheme`, `globalCss`, `fontCss`, `markdownCss`, and `admin`; SSR uses `ssr`. `pnpm build:all` builds client + SSR (`solid-islands.json`, `solid-hydrate-script.js`) and runs `collectstatic`. Because music placeholder HTML is embedded in stored articles, regenerating SSR output requires regenerating stored articles.
