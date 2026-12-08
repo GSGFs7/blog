@@ -1,13 +1,15 @@
+import unittest
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, override_settings
-from PIL import ExifTags, UnidentifiedImageError
+from PIL import ExifTags, ImageCms, JpegImagePlugin, UnidentifiedImageError
 from PIL import Image as PILImage
 
 from media_service.inspection import inspect_image
 from media_service.models import Image
+from media_service.models.image import _jpegtran_path
 
 
 class ImageInspectionTest(SimpleTestCase):
@@ -164,7 +166,7 @@ class ImageMetadataCleaningTest(SimpleTestCase):
         content.seek(0)
         return content
 
-    def test_reuses_pillow_cleaned_buffer_without_exiftool(self):
+    def test_reuses_already_cleaned_buffer_without_calling_exiftool_or_fallback(self):
         content = self.build_oriented_png()
         inspection = inspect_image(content)
         normalized_io = Image._normalize_static_orientation(content, inspection)
@@ -175,19 +177,19 @@ class ImageMetadataCleaningTest(SimpleTestCase):
         with (
             patch(
                 "media_service.models.image.SyncExifTool.is_available",
-                return_value=False,
+                return_value=True,
             ) as is_available,
             patch.object(Image, "_process_clean_metadata_fallback") as fallback,
         ):
             cleaned_io = Image._process_clean_metadata(
                 normalized_io,
                 "oriented.png",
-                pillow_cleaned=True,
+                already_cleaned=True,
             )
 
         self.assertIs(cleaned_io, normalized_io)
         self.assertEqual(cleaned_io.tell(), 0)
-        is_available.assert_called_once_with()
+        is_available.assert_not_called()
         fallback.assert_not_called()
 
     def test_uses_pillow_fallback_once_for_untouched_content(self):
@@ -214,7 +216,7 @@ class ImageMetadataCleaningTest(SimpleTestCase):
         is_available.assert_called_once_with()
         fallback.assert_called_once_with(content)
 
-    async def test_async_reuses_pillow_cleaned_buffer_without_exiftool(self):
+    async def test_async_reuses_already_cleaned_buffer_without_exiftool(self):
         content = self.build_oriented_png()
         inspection = inspect_image(content)
         normalized_io = Image._normalize_static_orientation(content, inspection)
@@ -226,19 +228,19 @@ class ImageMetadataCleaningTest(SimpleTestCase):
             patch(
                 "media_service.models.image.AsyncExifTool.is_available",
                 new_callable=AsyncMock,
-                return_value=False,
+                return_value=True,
             ) as is_available,
             patch.object(Image, "_process_clean_metadata_fallback") as fallback,
         ):
             cleaned_io = await Image._aprocess_clean_metadata(
                 normalized_io,
                 "oriented.png",
-                pillow_cleaned=True,
+                already_cleaned=True,
             )
 
         self.assertIs(cleaned_io, normalized_io)
         self.assertEqual(cleaned_io.tell(), 0)
-        is_available.assert_awaited_once_with()
+        is_available.assert_not_awaited()
         fallback.assert_not_called()
 
     async def test_async_uses_pillow_fallback_once_for_untouched_content(self):
@@ -340,3 +342,84 @@ class ImageMetadataCleaningTest(SimpleTestCase):
 
         self.assertEqual((res_meta.width, res_meta.height), (2, 3))
         self.assertEqual(res_meta.mime_type, "image/png")
+
+    @staticmethod
+    def build_oriented_jpeg_with_icc(
+        size: tuple[int, int],
+        icc_bytes: bytes,
+        orientation: int = 6,
+    ) -> BytesIO:
+        image = PILImage.new("RGB", size, (220, 40, 20))
+        exif = image.getexif()
+        exif[ExifTags.Base.Orientation] = orientation
+        exif[ExifTags.Base.Software] = "TestCam"
+        content = BytesIO()
+        image.save(
+            content,
+            format="JPEG",
+            quality=84,
+            subsampling=0,
+            exif=exif,
+            icc_profile=icc_bytes,
+        )
+        content.seek(0)
+        return content
+
+    @unittest.skipUnless(_jpegtran_path(), "jpegtran is not available")
+    def test_jpeg_lossless_rotation_preserves_icc_and_strips_exif(self):
+        icc_bytes = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        content = self.build_oriented_jpeg_with_icc((32, 16), icc_bytes)
+        inspection = inspect_image(content)
+
+        with patch.object(Image, "_build_master_save_options") as pillow_opts:
+            normalized_io = Image._normalize_static_orientation(content, inspection)
+
+        self.assertIsNotNone(normalized_io)
+        self.addCleanup(normalized_io.close)
+        pillow_opts.assert_not_called()
+
+        with PILImage.open(normalized_io) as result:
+            self.assertEqual(result.size, (16, 32))
+            self.assertEqual(result.info.get("icc_profile"), icc_bytes)
+            self.assertEqual(result.getexif().get(ExifTags.Base.Orientation, 1), 1)
+            self.assertIsNone(result.getexif().get(ExifTags.Base.Software))
+
+    def test_jpeg_pillow_fallback_rotation_preserves_icc_qtables_and_sampling(self):
+        icc_bytes = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        # Non-MCU aligned size forces fallback even when jpegtran is installed
+        content = self.build_oriented_jpeg_with_icc((30, 14), icc_bytes)
+        with PILImage.open(content) as source:
+            expected_qtables = source.quantization
+            expected_sampling = JpegImagePlugin.get_sampling(source)
+        content.seek(0)
+        inspection = inspect_image(content)
+
+        normalized_io = Image._normalize_static_orientation(content, inspection)
+        self.assertIsNotNone(normalized_io)
+        self.addCleanup(normalized_io.close)
+
+        with PILImage.open(normalized_io) as result:
+            self.assertEqual(result.size, (14, 30))
+            self.assertEqual(result.info.get("icc_profile"), icc_bytes)
+            self.assertEqual(result.quantization, expected_qtables)
+            self.assertEqual(JpegImagePlugin.get_sampling(result), expected_sampling)
+            self.assertEqual(result.getexif().get(ExifTags.Base.Orientation, 1), 1)
+            self.assertIsNone(result.getexif().get(ExifTags.Base.Software))
+
+    def test_pillow_metadata_fallback_preserves_icc(self):
+        icc_bytes = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        for fmt in ("JPEG", "PNG", "WEBP", "AVIF"):
+            with self.subTest(format=fmt):
+                buf = BytesIO()
+                img = PILImage.new("RGB", (24, 16), (10, 120, 220))
+                exif = img.getexif()
+                exif[ExifTags.Base.Software] = "TestCam"
+                img.save(buf, format=fmt, exif=exif, icc_profile=icc_bytes)
+                buf.seek(0)
+
+                cleaned_io = Image._process_clean_metadata_fallback(buf)
+                self.addCleanup(cleaned_io.close)
+
+                with PILImage.open(cleaned_io) as result:
+                    self.assertEqual(result.info.get("icc_profile"), icc_bytes)
+                    self.assertIsNone(result.getexif().get(ExifTags.Base.Software))

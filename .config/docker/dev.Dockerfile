@@ -13,7 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN pacman-key --init && \
     pacman-key --populate archlinux && \
-    pacman -Syu --noconfirm base-devel uv rust perl-image-exiftool git nodejs pnpm && \
+    pacman -Syu --noconfirm base-devel uv rust perl-image-exiftool libjpeg-turbo git nodejs pnpm && \
     rm -rf /var/cache/pacman/pkg/*
 
 EXPOSE 8000

@@ -90,8 +90,10 @@ class ExifToolSafeFilenameTest(unittest.TestCase):
                 self.assertTrue(result.getvalue().startswith(b"\x89PNG\r\n\x1a\n"))
                 self.assertNotIn(b"metadata-to-remove", result.getvalue())
                 args = execute.call_args.args
-                self.assertEqual(os.path.basename(args[1]), f"input{suffix}")
-                self.assertEqual(os.path.basename(args[3]), f"output{suffix}")
+                self.assertEqual(args[:2], ("-all=", "--icc_profile:all"))
+                self.assertEqual(os.path.basename(args[2]), f"input{suffix}")
+                self.assertEqual(args[3], "-o")
+                self.assertEqual(os.path.basename(args[4]), f"output{suffix}")
 
     def test_rejected_injection_does_not_break_next_request(self):
         self.tool.clean(BytesIO(make_png()), "before.png")

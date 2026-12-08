@@ -204,7 +204,7 @@ def _render_metadata_image(
     img_class = options.img_class
     if metadata["placeholder"]:
         img_class += " image-placeholder"
-        img_class.strip()
+        img_class = img_class.strip()
 
     # render <picture>
     return format_html(
