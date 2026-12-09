@@ -25,6 +25,9 @@
 {% endblock %}
 
 {% block userlinks %}
+  {% if request.user.is_superuser %}
+    <a href="{% url 'admin:captcha' %}">Captcha</a> /
+  {% endif %}
   <a href="{% url 'admin:account_security' %}">Account security</a> /
   {{ block.super }}
 {% endblock %}

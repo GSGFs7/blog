@@ -1,11 +1,11 @@
 ---
 name: design-system
-description: "Project frontend visual design system: dark-first achromatic palette, semantic tokens in web/typescript/styles/token.css, three-track typography, geometry, primitives, motion, and accessibility baselines. Load when styling pages, templates, or Solid islands."
+description: Design guidance for the public frontend and Django Admin. Load when styling pages, templates, Solid islands, or admin views. Covers semantic tokens, typography, motion, accessibility, and native Django Admin layouts.
 ---
 
 # Design System
 
-The frontend uses a **dark-first, achromatic (no global brand theme color)** design language. UI chrome stays neutral and quiet so illustrations, cover art, code syntax highlighting, and prose remain the visual focus. Hierarchy is built through luminance, subtle translucent borders, glassmorphism, typography, and restrained motion.
+The public frontend uses a **dark-first, achromatic (no global brand theme color)** design language. UI chrome stays neutral and quiet so illustrations, cover art, code syntax highlighting, and prose remain the visual focus. Hierarchy is built through luminance, subtle translucent borders, glassmorphism, typography, and restrained motion.
 
 ## Token Source of Truth
 
@@ -92,3 +92,12 @@ When designing or editing a multiline composer with a toolbar, read the [comment
 ## Styling Ownership
 
 Follow [web/AGENTS.md](../../../web/AGENTS.md): use Tailwind utilities for page composition and simple templates; use `@layer components` BEM stylesheets for standalone components and islands; keep `markdown.css` descendant selectors guarded against `[data-solid-island] *`.
+
+## Django Admin
+
+Use Django Admin's own theme, form controls, spacing, and responsive styles. The public site's tokens, typography, and Tailwind utilities apply to public pages and islands.
+
+- Use `ModelAdmin` and its built-in forms and widgets for model screens. For a custom admin page, extend `admin/base_site.html`, keep `{{ block.super }}` when extending its asset blocks, and translate standard labels such as Home and Save.
+- For a custom Django form, load `admin/css/forms.css` in `extrastyle`. Pass a `django.contrib.admin.helpers.Fieldset` from the view and include `admin/includes/fieldset.html`. Django's stylesheet relies on the wrapper structure inside each form row for label, input, error, and help-text alignment. Use `submit-row` and `class="default"` for the primary Save control.
+- Keep app-specific admin templates under `<app>/templates/admin/<app>/`. Register standalone admin views through the project's admin site's `admin_view()` and pass `admin.site.each_context(request)` for the shared admin chrome. Keep CSRF in POST forms and render non-field errors above the fieldset.
+- For layout changes, check the rendered page at desktop and narrow widths, including a field with help text and a failed submission. Follow the [Captcha template](../../../api/templates/admin/api/captcha.html) and its [view](../../../api/admin_captcha.py) for the project pattern.

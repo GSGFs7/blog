@@ -6,7 +6,7 @@ from django.utils.html import escape
 from ninja import Router, Status
 
 from api.auth import ApiClientAuth
-from api.models import Comment, OAuthIdentity, Post
+from api.models import Captcha, Comment, OAuthIdentity, Post
 from api.rate_limit import ais_rate_limited, rate_limit
 from api.routers.auth import oauth_session
 from api.schemas import (
@@ -23,7 +23,9 @@ from api.schemas.comment import (
     CommentChallengeResponse,
 )
 from api.services.comment_pow import CommentPoW
+from api.services.turnstile import Turnstile, TurnstileUnavailable
 from api.tasks import mail_admins_task
+from core.request import get_client_ip
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -50,6 +52,10 @@ async def browser_comment_challenge(
     if identity is None or session_key is None:
         return Status(401, {"message": "Not authenticated"})
 
+    captcha = await Captcha.acurrent()
+    if captcha.mode != Captcha.Mode.POW:
+        return Status(404, {"message": "Proof of work is disabled"})
+
     if await ais_rate_limited(
         "comment_challenge_guest",
         str(identity.guest_id),
@@ -70,6 +76,80 @@ async def browser_comment_challenge(
     return {"token": token, "difficulty": difficulty, "expires_at": expires_at}
 
 
+def _prepare_captcha(
+    captcha: Captcha,
+    body: BrowserCommentRequest,
+    session_key: str,
+) -> tuple[tuple[str, int] | None, Status | None]:
+    if captcha.mode == Captcha.Mode.POW:
+        if body.token is None or body.nonce is None:
+            return None, Status(400, {"message": "Proof of work is required"})
+        if len(body.token) > 512:
+            return None, Status(
+                400, {"message": "Invalid or expired comment challenge"}
+            )
+        proof = CommentPoW.verify_challenge(
+            body.token, body.nonce, session_key, body.post_id
+        )
+        if proof is None:
+            return None, Status(
+                400, {"message": "Invalid or expired comment challenge"}
+            )
+        return proof, None
+    elif captcha.mode == Captcha.Mode.TURNSTILE:
+        if body.nonce is not None or not (body.token or "").strip():
+            return None, Status(400, {"message": "A Turnstile token is required"})
+        return None, None
+    elif captcha.mode == Captcha.Mode.NONE:
+        return None, None
+
+    return None, Status(503, {"message": "Captcha temporarily unavailable"})
+
+
+async def _complete_captcha(
+    captcha: Captcha,
+    body: BrowserCommentRequest,
+    proof: tuple[str, int] | None,
+    *,
+    remoteip: str | None,
+) -> Status | None:
+    if proof is not None:
+        if not await CommentPoW.consume_challenge(*proof):
+            return Status(409, {"message": "Comment challenge no longer available"})
+        return None
+
+    if captcha.mode == Captcha.Mode.TURNSTILE:
+        turnstile_token = (body.token or "").strip()
+        if await Turnstile.is_consumed(turnstile_token):
+            return Status(409, {"message": "Turnstile token already used"})
+
+        try:
+            valid = await Turnstile.verify(
+                turnstile_token,
+                captcha.turnstile_hostnames.split(","),
+                secret=captcha.turnstile_secret,
+                remoteip=remoteip,
+            )
+        except TurnstileUnavailable:
+            return Status(503, {"message": "Captcha temporarily unavailable"})
+
+        if not valid:
+            return Status(400, {"message": "Invalid Turnstile token"})
+        if not await Turnstile.consume(turnstile_token):
+            return Status(409, {"message": "Turnstile token already used"})
+
+    return None
+
+
+async def _notify_new_comment(comment_id: int, post_title: str) -> None:
+    try:
+        await sync_to_async(mail_admins_task.delay)(
+            "had a new comment", f"had a new comment in post '{post_title}'"
+        )
+    except Exception:
+        logger.exception("Could not enqueue notification for comment %s", comment_id)
+
+
 @router.post(
     "/browser/new",
     auth=oauth_session,
@@ -81,6 +161,7 @@ async def browser_comment_challenge(
         404: MessageSchema,
         409: MessageSchema,
         429: MessageSchema,
+        503: MessageSchema,
     },
 )
 @rate_limit("comment_submit_ip", max_requests=60, window=60)
@@ -90,18 +171,22 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     if identity is None or session_key is None:
         return Status(401, {"message": "Not authenticated"})
 
+    if await ais_rate_limited(
+        "comment_submit_guest",
+        str(identity.guest_id),
+        max_requests=10,
+        window=60,
+    ):
+        return Status(429, {"message": "Too many requests"})
+
     content = body.content.strip()
     if not content or "\x00" in content:
         return Status(400, {"message": "Invalid comment content"})
 
-    proof = CommentPoW.verify_challenge(
-        body.token,
-        body.nonce,
-        session_key,
-        body.post_id,
-    )
-    if proof is None:
-        return Status(400, {"message": "Invalid or expired comment challenge"})
+    captcha = await Captcha.acurrent()
+    proof, error = _prepare_captcha(captcha, body, session_key)
+    if error is not None:
+        return error
 
     post = await Post.objects.filter(
         pk=body.post_id,
@@ -110,20 +195,21 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     if post is None:
         return Status(404, {"message": "Post not found"})
 
-    if not await CommentPoW.consume_challenge(*proof):
-        return Status(409, {"message": "Comment challenge no longer available"})
+    error = await _complete_captcha(
+        captcha,
+        body,
+        proof,
+        remoteip=get_client_ip(request),
+    )
+    if error is not None:
+        return error
 
     comment = await Comment.objects.acreate(
         content=escape(content),
         post=post,
         guest_id=identity.guest_id,
     )
-    try:
-        await sync_to_async(mail_admins_task.delay)(
-            "had a new comment", f"had a new comment in post '{post.title}'"
-        )
-    except Exception:
-        logger.exception("Could not enqueue notification for comment %s", comment.pk)
+    await _notify_new_comment(comment.pk, post.title)
 
     return Status(201, {"id": comment.pk})
 

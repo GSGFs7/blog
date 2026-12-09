@@ -1,16 +1,25 @@
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
+import httpx2
 from django.conf import settings
 from django.core.cache import cache
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils.crypto import get_random_string
 
-from api.models import Comment, Guest, OAuthIdentity, OAuthProvider, Post
+from api.models import (
+    Captcha,
+    Comment,
+    Guest,
+    OAuthIdentity,
+    OAuthProvider,
+    Post,
+)
 from api.services.comment_pow import CommentPoW
 from api.services.oauth_session import OAUTH_IDENTITY_SESSION_KEY
 
 CHALLENGE_URL = "/api/comment/browser/challenge"
-SUBMIT_URL = "/api/comment/browser"
+SUBMIT_URL = "/api/comment/browser/new"
 
 
 class CommentProofTest(SimpleTestCase):
@@ -165,6 +174,104 @@ class BrowserCommentTest(TestCase):
         )
         self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 404)
         self.assertFalse(Comment.objects.exists())
+
+    def test_admin_setting_can_disable_challenges(self):
+        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        self.assertEqual(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code, 404
+        )
+        data = {"post_id": self.post.pk, "content": "hello"}
+        self.assertEqual(self.post_json(SUBMIT_URL, data, headers={}).status_code, 403)
+        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 201)
+
+    def test_turnstile_mode_verifies_hostname_action_and_replay(self):
+        captcha = Captcha.objects.create(
+            mode=Captcha.Mode.TURNSTILE,
+            turnstile_site_key="test-site-key",
+            turnstile_hostnames="blog.example.com",
+        )
+        pow_data = {
+            "post_id": self.post.pk,
+            "content": "hello",
+            "token": "test-pow",
+            "nonce": 1,
+        }
+        self.assertEqual(self.post_json(SUBMIT_URL, pow_data).status_code, 400)
+        self.assertEqual(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code, 404
+        )
+        data = {
+            "post_id": self.post.pk,
+            "content": "hello",
+            "token": "test-token",
+        }
+        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 503)
+        captcha.turnstile_secret = "test-widget-secret"
+        captcha.save(update_fields=["turnstile_secret"])
+        with patch("api.services.turnstile.httpx2.AsyncClient") as mock_client:
+            self.assertEqual(self.post_json(SUBMIT_URL, pow_data).status_code, 400)
+            self.assertEqual(
+                self.post_json(SUBMIT_URL, data | {"token": "   "}).status_code,
+                400,
+            )
+            mock_client.assert_not_called()
+        siteverify = {
+            "success": True,
+            "action": "comment_submit",
+            "hostname": "BLOG.example.com",
+        }
+
+        def fake_client(result):
+            def siteverify_response(request):
+                self.assertEqual(
+                    parse_qs(request.content.decode()),
+                    {
+                        "secret": ["test-widget-secret"],
+                        "response": ["test-token"],
+                        "remoteip": ["127.0.0.1"],
+                    },
+                )
+                return result
+
+            return httpx2.AsyncClient(
+                transport=httpx2.MockTransport(siteverify_response)
+            )
+
+        for result, expected in (
+            (
+                httpx2.Response(
+                    200, json=siteverify | {"hostname": "other.example.com"}
+                ),
+                400,
+            ),
+            (httpx2.Response(200, json=siteverify | {"action": "login"}), 400),
+            (httpx2.Response(503), 503),
+            (httpx2.Response(200, json=siteverify), 201),
+        ):
+            with patch(
+                "api.services.turnstile.httpx2.AsyncClient",
+                return_value=fake_client(result),
+            ):
+                self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, expected)
+
+        with patch("api.services.turnstile.httpx2.AsyncClient") as mock_client:
+            self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
+            mock_client.assert_not_called()
+        self.assertEqual(Comment.objects.count(), 1)
+
+    def test_submit_rate_limit_is_shared_by_sessions_for_the_same_guest(self):
+        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        data = {"post_id": self.post.pk, "content": "hello"}
+        for _ in range(10):
+            self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 201)
+        other_session, headers = self.make_client()
+        response = self.post_json(
+            SUBMIT_URL,
+            data,
+            client=other_session,
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 429)
 
     def test_challenge_rate_limit_is_shared_by_sessions_for_the_same_guest(self):
         for _ in range(10):

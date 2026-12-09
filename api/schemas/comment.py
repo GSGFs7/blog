@@ -70,5 +70,5 @@ class CommentChallengeResponse(Schema):
 
 class BrowserCommentRequest(CommentChallengeRequest):
     content: str = Field(min_length=1, max_length=10000)
-    token: str = Field(min_length=1, max_length=512)
-    nonce: int = Field(strict=True, ge=0, lt=2**32)
+    token: str | None = Field(default=None, min_length=1, max_length=2048)
+    nonce: int | None = Field(default=None, strict=True, ge=0, lt=2**32)
