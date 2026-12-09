@@ -227,3 +227,50 @@ test("teardown restores the zoomed image and removes the clone and overlay", asy
   expect(document.querySelector("img.zoom-image")).toBeNull();
   expect(document.getElementById("zoom-overlay")).not.toBeInTheDocument();
 });
+
+test("disables zoom and marks images that fail to load", async () => {
+  document.body.innerHTML =
+    '<article class="markdown-body" data-behavior="article"><img src="https://example.invalid/broken.png" alt="broken"></article>';
+  const image = document.querySelector("img")!;
+  vi.spyOn(image, "getBoundingClientRect").mockReturnValue({
+    bottom: 200,
+    height: 100,
+    left: 100,
+    right: 260,
+    top: 100,
+    width: 160,
+    x: 100,
+    y: 100,
+    toJSON: () => ({}),
+  });
+  teardown = setupTestBehaviors({ article: createArticleBehavior });
+  await waitForBehaviorMount();
+
+  expect(image).toHaveClass("is-zoomable");
+  fireEvent.click(image);
+  expect(document.querySelector("img.zoom-image")).toBeNull();
+
+  fireEvent.error(image);
+
+  expect(image).not.toHaveClass("is-zoomable");
+  expect(image).toHaveAttribute("data-image-error");
+  fireEvent.click(image);
+  expect(document.querySelector("img.zoom-image")).toBeNull();
+});
+
+test("skips zoom and marks images already broken before mount", async () => {
+  document.body.innerHTML =
+    '<article class="markdown-body" data-behavior="article"><img src="https://example.invalid/broken.png" alt="broken"></article>';
+  const image = document.querySelector("img")!;
+  Object.defineProperties(image, {
+    complete: { configurable: true, value: true },
+    naturalWidth: { configurable: true, value: 0 },
+  });
+  teardown = setupTestBehaviors({ article: createArticleBehavior });
+  await waitForBehaviorMount();
+
+  expect(image).not.toHaveClass("is-zoomable");
+  expect(image).toHaveAttribute("data-image-error");
+  fireEvent.click(image);
+  expect(document.querySelector("img.zoom-image")).toBeNull();
+});

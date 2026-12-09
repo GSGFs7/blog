@@ -17,6 +17,12 @@ interface ClosingZoom {
   timer: number;
 }
 
+const imageErrorAttribute = "data-image-error";
+
+function isBrokenImage(image: HTMLImageElement): boolean {
+  return Boolean(image.getAttribute("src")) && image.complete && image.naturalWidth === 0;
+}
+
 export function createZoomBehavior(): Behavior {
   // mounted images
   const mounted = new Set<HTMLImageElement>();
@@ -152,7 +158,12 @@ export function createZoomBehavior(): Behavior {
     finishClosing();
 
     const rect = image.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) {
+    if (
+      rect.width === 0 ||
+      rect.height === 0 ||
+      image.naturalWidth === 0 ||
+      image.naturalHeight === 0
+    ) {
       return;
     }
 
@@ -253,9 +264,25 @@ export function createZoomBehavior(): Behavior {
         if (mounted.has(image) || image.closest("[data-solid-island]")) {
           continue;
         }
+        if (isBrokenImage(image)) {
+          image.classList.remove("is-zoomable");
+          image.setAttribute(imageErrorAttribute, "");
+          continue;
+        }
 
         mounted.add(image);
         image.classList.add("is-zoomable");
+        image.addEventListener(
+          "error",
+          () => {
+            image.classList.remove("is-zoomable");
+            image.setAttribute(imageErrorAttribute, "");
+            if (activeZoom?.image === image) {
+              closeZoom(true);
+            }
+          },
+          { once: true, signal: behaviorContext.signal },
+        );
         image.addEventListener(
           "click",
           (event) => {

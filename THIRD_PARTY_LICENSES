@@ -11,17 +11,8 @@ Lucide
 ------
 
 Icons from Lucide (https://lucide.dev, https://github.com/lucide-icons/lucide)
-are stored as standalone SVG files or embedded as inline SVG markup in:
-
-- web/icons/calendar.svg (calendar)
-- web/icons/chevron-left.svg (chevron-left)
-- web/icons/chevron-right.svg (chevron-right)
-- web/icons/folder.svg (folder)
-- web/icons/lollipop.svg (lollipop)
-- web/icons/refresh-cw.svg (refresh-cw)
-- web/icons/tags.svg (tags)
-- web/typescript/islands/MusicPlayer/MusicDock.island.tsx (rotate-cw, pause, play)
-- web/typescript/islands/MusicPlayer/MusicTrack.island.tsx (music, pause, play)
+are used as standalone SVG files in web/icons/ (unless noted under another
+section below) and embedded as inline SVG markup in web/typescript/.
 
 ISC License
 
