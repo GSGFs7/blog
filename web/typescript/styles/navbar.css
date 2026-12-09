@@ -1,19 +1,19 @@
 .site-navbar {
   position: sticky;
   top: 0;
-  z-index: 50;
+  z-index: var(--z-sticky);
   width: 100%;
 }
 
 .site-navbar__shell {
   width: 100%;
-  max-width: 72rem;
-  height: 3.5rem;
+  max-width: var(--layout-nav-width);
+  height: var(--layout-nav-height);
   margin: 0 auto;
-  border-bottom: 1px solid rgba(156, 163, 175, 0.5);
-  background: rgba(28, 27, 34, 0.64);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--color-border-strong);
+  background: var(--color-glass);
+  -webkit-backdrop-filter: blur(var(--blur-glass-md));
+  backdrop-filter: blur(var(--blur-glass-md));
 }
 
 .site-navbar__inner {
@@ -106,12 +106,12 @@ html[data-navigation-loading] .site-navbar__brand-loader {
 .site-navbar__link {
   display: inline-block;
   padding: 0.25rem 0.5rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-card);
   color: inherit;
   text-decoration: none;
   transition:
-    color 0.2s ease,
-    background-color 0.2s ease;
+    color var(--duration-normal) ease,
+    background-color var(--duration-normal) ease;
 }
 
 .site-navbar__link:hover,
@@ -163,17 +163,17 @@ html[data-navigation-loading] .site-navbar__brand-loader {
 .site-mobile-menu {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-drawer);
   display: none;
   width: 100%;
   height: 100%;
   margin: 0;
   padding: 0;
   color: inherit;
-  background: rgba(28, 27, 34, 0.95);
+  background: var(--color-glass-strong);
   border: 0;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(var(--blur-glass-lg));
+  backdrop-filter: blur(var(--blur-glass-lg));
 }
 
 .site-mobile-menu:popover-open {
@@ -192,7 +192,7 @@ html[data-navigation-loading] .site-navbar__brand-loader {
   align-items: center;
   justify-content: space-between;
   padding-bottom: 2rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .site-mobile-menu__title {
@@ -218,8 +218,8 @@ html[data-navigation-loading] .site-navbar__brand-loader {
 
 @media (min-width: 40rem) {
   .site-navbar__shell {
-    border-inline: 1px solid rgba(156, 163, 175, 0.5);
-    border-radius: 0 0 1.5rem 1.5rem;
+    border-inline: 1px solid var(--color-border-strong);
+    border-radius: 0 0 var(--radius-nav) var(--radius-nav);
   }
 
   .site-navbar__links-wrap {

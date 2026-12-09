@@ -11,11 +11,15 @@ Lucide
 ------
 
 Icons from Lucide (https://lucide.dev, https://github.com/lucide-icons/lucide)
-are embedded as inline SVG markup in:
+are stored as standalone SVG files or embedded as inline SVG markup in:
 
-- web/templates/web/partials/globals/navbar.html (lollipop, refresh-cw)
-- web/templates/web/partials/blog/post_list_item.html (calendar, refresh-cw, folder, tags)
-- web/templates/web/pages/blog.html (chevron-left, chevron-right)
+- web/icons/calendar.svg (calendar)
+- web/icons/chevron-left.svg (chevron-left)
+- web/icons/chevron-right.svg (chevron-right)
+- web/icons/folder.svg (folder)
+- web/icons/lollipop.svg (lollipop)
+- web/icons/refresh-cw.svg (refresh-cw)
+- web/icons/tags.svg (tags)
 - web/typescript/islands/MusicPlayer/MusicDock.island.tsx (rotate-cw, pause, play)
 - web/typescript/islands/MusicPlayer/MusicTrack.island.tsx (music, pause, play)
 
@@ -70,8 +74,7 @@ are embedded as inline SVG markup or stored as standalone files:
 
 - web/static/github-fill.svg (Logos/github-fill)
 - web/static/fingerprint-fill.svg (Device/fingerprint-fill)
-- web/templates/web/pages/index.html (System/information-fill)
-- web/templates/web/partials/festival/0721-2026.html (System/information-fill)
+- web/icons/info.svg (System/information-fill)
 
 Licensed under the Apache License, Version 2.0:
 
@@ -282,10 +285,10 @@ Heroicons
 ---------
 
 Icons from Heroicons (https://heroicons.com, https://github.com/tailwindlabs/heroicons)
-are embedded as inline SVG markup in:
+are stored as standalone SVG files:
 
-- web/templates/web/partials/globals/wip.html (v1.0.6, outline/arrow-left)
-- web/templates/web/pages/login.html (v2, 20/solid/chevron-down)
+- web/icons/arrow-left.svg (v1.0.6, outline/arrow-left)
+- web/icons/chevron-down.svg (v2, 20/solid/chevron-down)
 
 MIT License
 

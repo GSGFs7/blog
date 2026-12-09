@@ -56,19 +56,19 @@
 
   /* Dark Mode Overrides */
   :where(html.dark, .dark) .markdown-body {
-    --md-fg: #e6edf3;
-    --md-bg: #1a1c25;
+    --md-fg: var(--color-fg-strong, #e6edf3);
+    --md-bg: var(--color-surface, #1a1c25);
     --md-border: #30363d;
     --md-heading-border: #30363d;
     --md-blockquote-border: #30363d;
-    --md-blockquote-fg: #8b949e;
+    --md-blockquote-fg: var(--color-fg-muted, #8b949e);
     --md-table-tr-bg: #0d1117;
     --md-table-tr-2n-bg: #161b22;
     --md-code-bg: rgb(64 67 75 / 0.4);
     --md-spoiler-hover-bg: rgb(64 67 75 / 0.2);
-    --md-pre-bg: #151b23;
+    --md-pre-bg: var(--color-surface-subtle, #151b23);
     --md-pre-border: #30363d;
-    --md-link: #4493f8;
+    --md-link: var(--color-accent, #4493f8);
     --md-hr-bg: #30363d;
     --md-syntax-fg: #5b6976;
 
@@ -80,7 +80,7 @@
     --syn-entity: #7ee787;
     --syn-variable: #ffa657;
     --syn-punctuation: #d1d7dd;
-    --terminal-command: #3fb950;
+    --terminal-command: var(--color-success, #3fb950);
   }
 
   .markdown-body > *:not(:where([data-solid-island] *)) {
@@ -760,14 +760,14 @@
     max-height: none;
     box-sizing: border-box;
     cursor: zoom-out;
-    z-index: 1001;
+    z-index: var(--z-modal, 1001);
     transform-origin: center;
     background-color: transparent;
-    transition: transform 0.3s cubic-bezier(0, 0, 0.2, 1);
+    transition: transform var(--duration-slow, 300ms) cubic-bezier(0, 0, 0.2, 1);
   }
 
   :where(html.dark, .dark) .zoom-image {
-    background-color: #1a1c25;
+    background-color: var(--color-surface, #1a1c25);
   }
 
   #zoom-overlay {
@@ -776,12 +776,12 @@
     left: 0;
     width: 100%;
     height: 100%;
-    background-color: rgba(0, 0, 0, 0.3);
-    backdrop-filter: blur(4px);
+    background-color: var(--color-overlay, rgba(0, 0, 0, 0.3));
+    backdrop-filter: blur(var(--blur-glass-sm, 4px));
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.3s;
-    z-index: 1000;
+    transition: opacity var(--duration-slow, 300ms);
+    z-index: var(--z-overlay, 1000);
   }
 
   #zoom-overlay.is-visible {
@@ -902,7 +902,7 @@
   }
 
   .markdown-body .terminal pre[data-language="error"]:not(:where([data-solid-island] *)) {
-    color: #f87171;
+    color: var(--color-danger, #f87171);
   }
 
   /* Code expansion */
@@ -1017,7 +1017,7 @@
     /* LXGW Wenkai has a poor readability in small size */
     /* Maple Mono may fallback to a fuzzy font when display Chinese */
     /* tall browser use the system UI font */
-    font-family: system-ui, sans-serif;
+    font-family: var(--font-ui, system-ui, sans-serif);
     font-size: 0.875rem;
     font-weight: 500;
     cursor: pointer;
@@ -1090,7 +1090,7 @@
 
   .md-note__tooltip {
     position: fixed;
-    z-index: 1000;
+    z-index: var(--z-overlay, 1000);
     box-sizing: border-box;
     width: max-content;
     max-width: min(24rem, calc(100vw - 16px));
@@ -1098,11 +1098,11 @@
     overflow: auto;
     padding: 0.625rem 0.875rem;
     border: 1px solid #444c56;
-    border-radius: 0.5rem;
+    border-radius: var(--radius-card, 0.5rem);
     color: #fff;
-    background: #24292f;
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
-    font-family: system-ui, sans-serif;
+    background: var(--color-tooltip, #24292f);
+    box-shadow: var(--shadow-tooltip, 0 4px 16px rgb(0 0 0 / 0.2));
+    font-family: var(--font-ui, system-ui, sans-serif);
     font-size: 0.875rem;
     line-height: 1.6;
     overflow-wrap: anywhere;

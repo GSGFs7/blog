@@ -1,0 +1,63 @@
+@theme {
+  --font-sans: "LXGW WenKai Screen", sans-serif;
+  --font-ui: system-ui, sans-serif;
+  --font-mono: "Maple Mono", monospace;
+
+  --color-canvas: #1c1b22;
+  --color-surface: #1a1c25;
+  --color-surface-subtle: #151b23;
+  --color-surface-elevated: #29272e;
+  --color-tooltip: #24292f;
+  --color-glass: rgb(28 27 34 / 0.64);
+  --color-glass-strong: rgb(28 27 34 / 0.95);
+  --color-overlay: rgb(0 0 0 / 0.3);
+
+  --color-fg-strong: #e6edf3;
+  --color-fg: #d1d5db;
+  --color-fg-muted: #8b949e;
+
+  --color-border-subtle: rgb(255 255 255 / 0.15);
+  --color-border: rgb(156 163 175 / 0.35);
+  --color-border-strong: rgb(156 163 175 / 0.5);
+
+  --color-accent: #4493f8;
+  --color-accent-strong: #0072f5;
+  --color-accent-soft: #a5b4fc;
+
+  --color-success: #3fb950;
+  --color-danger: #f87171;
+
+  --radius-control: 0.25rem;
+  --radius-card: 0.5rem;
+  --radius-panel: 0.75rem;
+  --radius-nav: 1.5rem;
+
+  --blur-glass-sm: 4px;
+  --blur-glass-md: 8px;
+  --blur-glass-lg: 12px;
+
+  --shadow-surface: 0 4px 18px rgb(0 0 0 / 0.2);
+  --shadow-tooltip: 0 4px 16px rgb(0 0 0 / 0.24);
+}
+
+@layer theme {
+  :root {
+    --inverse-bg: #f0f0f0e6;
+    --inverse-bg-hover: #c0c0c0;
+    --inverse-fg: #111827;
+
+    --duration-fast: 150ms;
+    --duration-normal: 200ms;
+    --duration-slow: 300ms;
+
+    --z-sticky: 50;
+    --z-drawer: 60;
+    --z-overlay: 1000;
+    --z-modal: 1001;
+
+    --layout-max-width: 80rem;
+    --layout-nav-width: 72rem;
+    --layout-nav-height: 3.5rem;
+    --layout-header-offset: 6rem;
+  }
+}

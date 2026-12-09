@@ -1,0 +1,92 @@
+---
+name: design-system
+description: "Project frontend visual design system: dark-first achromatic palette, semantic tokens in web/typescript/styles/token.css, three-track typography, geometry, primitives, motion, and accessibility baselines. Load when styling pages, templates, or Solid islands."
+---
+
+# Design System
+
+The frontend uses a **dark-first, achromatic (no global brand theme color)** design language. UI chrome stays neutral and quiet so illustrations, cover art, code syntax highlighting, and prose remain the visual focus. Hierarchy is built through luminance, subtle translucent borders, glassmorphism, typography, and restrained motion.
+
+## Token Source of Truth
+
+All shared design values live in [web/typescript/styles/token.css](../../../web/typescript/styles/token.css) (imported by `globals.css` under Tailwind v4 `@theme` and `@layer theme`). Prefer these semantic tokens over hardcoded hex/rgba values.
+
+### Surfaces & Neutral Scale
+
+| Role | Token | Value | Usage |
+| --- | --- | --- | --- |
+| Canvas | `--color-canvas` (`bg-canvas`) | `#1c1b22` | Page background, divider masks |
+| Surface | `--color-surface` (`bg-surface`) | `#1a1c25` | Primary reading/content containers (article, comment box) |
+| Recessed | `--color-surface-subtle` (`bg-surface-subtle`) | `#151b23` | Code blocks, terminal blocks, spoilers |
+| Elevated | `--color-surface-elevated` (`bg-surface-elevated`) | `#29272e` | Floating widgets (music track/dock) |
+| Tooltip | `--color-tooltip` (`bg-tooltip`) | `#24292f` | Domain and annotation tooltips |
+| Glass | `--color-glass` / `--color-glass-strong` | `rgb(28 27 34 / 0.64)` / `0.95` | Sticky navbar, mobile drawer |
+| Overlay | `--color-overlay` | `rgb(0 0 0 / 0.3)` | Zoom modal backdrop |
+
+### Text & Borders
+
+| Role | Token | Value | Usage |
+| --- | --- | --- | --- |
+| Strong text | `--color-fg-strong` | `#e6edf3` | Headings, emphasized labels |
+| Body text | `--color-fg` | `#d1d5db` | Default prose and UI copy |
+| Muted text | `--color-fg-muted` | `#8b949e` | Dates, metadata, captions, Markdown syntax symbols |
+| Subtle border | `--color-border-subtle` | `rgb(255 255 255 / 0.15)` | Dividers, light separators |
+| Default border | `--color-border` | `rgb(156 163 175 / 0.35)` | Cards, inputs, panels |
+| Strong border | `--color-border-strong` | `rgb(156 163 175 / 0.5)` | Navbar shell, primary frames |
+
+### Functional Color Rules
+
+Do **not** introduce a decorative global brand color across borders, icons, or card backgrounds. Reserve chromatic colors strictly for semantic meaning:
+
+- **Links & active indicators**: `--color-accent` (`#4493f8`)
+- **Primary high-contrast action (monochrome inverse)**: `--inverse-bg` (`#f0f0f0e6`) background with `--inverse-fg` (`#111827`) text, hovering to `--inverse-bg-hover` (`#c0c0c0`)
+- **Status**: `--color-success` (`#3fb950`), `--color-danger` (`#f87171`)
+- **Control accents**: `--color-accent-soft` (`#a5b4fc`) for media sliders; syntax highlighting stays in GitHub Dark Primer hues
+- **Neutral hover/active states**: brighten surface slightly (`rgb(255 255 255 / 0.06)`–`0.12`) or step up border contrast rather than tinting with brand colors
+
+## Typography (Three-Track System)
+
+| Track | Token | Font | Scope |
+| --- | --- | --- | --- |
+| Reading / Display | `--font-sans` (`font-sans`) | `LXGW WenKai Screen` | Article prose, page titles, hero headings (`>= 16px`) |
+| Compact UI | `--font-ui` (`font-ui`) | `system-ui, sans-serif` | Controls, tooltips, player metadata, spoiler summaries, form labels (`<= 14px`) because WenKai blurs at small sizes |
+| Technical | `--font-mono` (`font-mono`) | `Maple Mono` | Code, terminals, coordinates, timestamps, Markdown Art decorators (`#`, `[]`, `` ` ``) |
+
+Keep `text-autospace: normal` on the document root for CJK/Latin spacing.
+
+## Layout, Geometry & Icons
+
+- **Container widths**:
+  - Narrow auth/utility forms: `max-w-lg`
+  - Text-only pages (About, Privacy): `max-w-3xl`
+  - Primary content (Home, Blog list, Article): `max-w-5xl`
+  - Navbar shell / Outer shell: `--layout-nav-width` (`72rem`) / `--layout-max-width` (`80rem`)
+- **Radii** (prefer semantic tokens; do not override Tailwind built-in `rounded-*` defaults):
+  - `--radius-control` (`0.25rem`): inputs, compact buttons
+  - `--radius-card` (`0.5rem`): cards, covers, code blocks, tooltips
+  - `--radius-panel` (`0.75rem`): article frame, music cards/dock
+  - `--radius-nav` (`1.5rem`): desktop navbar bottom corners
+  - `9999px` (`rounded-full`): avatars, circular icon buttons
+- **Glass blur**: `--blur-glass-sm` (`4px`), `--blur-glass-md` (`8px`), `--blur-glass-lg` (`12px`)
+- **Icons**: Store SVGs in `web/icons/<name>.svg` and render them in Django templates via `{% load icons %}{% icon "name" size=16 class="..." %}` (`web/templatetags/icons.py`). Standard UI icons use Lucide outline SVGs (`fill="none"`, `stroke="currentColor"`, `stroke-width="2"`, `stroke-linecap="round"`, `stroke-linejoin="round"`), sized at `16px` (inline metadata), `20px` (buttons), or `24px` (navigation/controls).
+
+## Core UI Primitives
+
+- **Buttons**:
+  - `inverse`: primary CTA (`bg-(--inverse-bg) text-(--inverse-fg) hover:bg-(--inverse-bg-hover)`)
+  - `outline`: secondary action (`border border-border bg-transparent hover:border-border-strong`)
+  - `ghost`: lightweight nav/toolbar action (`bg-transparent hover:bg-white/6`)
+- **Containers**: bordered cards (`border-border`), glass panels (`bg-glass backdrop-blur-glass-md`), recessed technical blocks (`bg-surface-subtle border-border-subtle`).
+- **Z-index ladder**: `--z-sticky` (`50`, navbar & music dock), `--z-drawer` (`60`, mobile popover menu), `--z-overlay` (`1000`, zoom backdrop & tooltips), `--z-modal` (`1001`, zoomed image).
+
+## Motion, Accessibility & Expressive Whitelist
+
+- **Durations**: `--duration-fast` (`150ms`) for color/hover/tooltips, `--duration-normal` (`200ms`) for nav/buttons, `--duration-slow` (`300ms`) for zoom/overlays.
+- **Focus visibility**: every interactive element must show a clear `:focus-visible` outline (`outline-2 outline-offset-2`). Never strip focus rings without a visible replacement.
+- **Reduced motion**: wrap non-essential transforms, spins, and entrance animations in `@media (prefers-reduced-motion: no-preference)` or Tailwind `motion-safe:`.
+- **Progressive enhancement**: prefer native HTML primitives (`<details>`, `popover`, `<a>`) so pages remain readable and navigable without JS.
+- **Expressive whitelist**: keep personal character intact—seasonal home partials (`web/templates/web/partials/festival/`), Markdown Art syntax decorators (`.is-decorated`), spoiler masks (`.heimu`), and ACGN easter eggs may deviate from strict minimalism when intentional.
+
+## Styling Ownership
+
+Follow [web/AGENTS.md](../../../web/AGENTS.md): use Tailwind utilities for page composition and simple templates; use `@layer components` BEM stylesheets for standalone components and islands; keep `markdown.css` descendant selectors guarded against `[data-solid-island] *`.

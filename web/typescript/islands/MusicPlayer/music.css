@@ -8,18 +8,18 @@
     gap: 1rem;
     color: #fff;
     /* LXGW Wenkai has a poor readability in small size */
-    font-family: system-ui, sans-serif;
+    font-family: var(--font-ui, system-ui, sans-serif);
     font-size: 0.875rem;
     line-height: 1.5;
-    box-shadow: 0 4px 18px #0003;
+    box-shadow: var(--shadow-surface, 0 4px 18px #0003);
   }
 
   .music-track {
-    background-color: #29272e;
+    background-color: var(--color-surface-elevated, #29272e);
     max-width: 28rem;
     margin: 1.5rem 0;
     padding: 1rem;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-panel, 0.75rem);
   }
 
   .music-track button,
@@ -43,7 +43,7 @@
     height: 5rem;
     flex-shrink: 0;
     overflow: hidden;
-    border-radius: 0.5rem;
+    border-radius: var(--radius-card, 0.5rem);
   }
 
   .music-cover img {
@@ -58,7 +58,7 @@
 
   .music-cover:hover img,
   .music-cover:focus-visible img {
-    filter: blur(4px);
+    filter: blur(var(--blur-glass-sm, 4px));
   }
   @media (prefers-reduced-motion: no-preference) {
     .music-cover:hover img,
@@ -129,10 +129,10 @@
     position: fixed;
     bottom: 1rem;
     left: 1rem;
-    z-index: 50;
+    z-index: var(--z-sticky, 50);
     width: min(22rem, calc(100vw - 2rem));
     padding: 0.75rem;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-panel, 0.75rem);
   }
   @media (prefers-reduced-motion: no-preference) {
     /* avoid repeat animation */
@@ -178,7 +178,7 @@
     height: 3rem;
     flex-shrink: 0;
     overflow: hidden;
-    border-radius: 0.5rem;
+    border-radius: var(--radius-card, 0.5rem);
     background: #ffffff18;
   }
 
@@ -196,7 +196,7 @@
 
   .music-dock-control:hover .music-dock-art,
   .music-dock-control:has(> button:focus-visible) .music-dock-art {
-    filter: blur(4px);
+    filter: blur(var(--blur-glass-sm, 4px));
   }
   @media (prefers-reduced-motion: no-preference) {
     .music-dock-control:hover .music-dock-art,
@@ -221,7 +221,7 @@
     width: 100%;
     margin: 0;
     margin-top: auto;
-    accent-color: #a5b4fc;
+    accent-color: var(--color-accent-soft, #a5b4fc);
   }
 
   .music-times {

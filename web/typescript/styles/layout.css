@@ -1,18 +1,18 @@
 .site-root {
-  scroll-padding-top: 6rem;
+  scroll-padding-top: var(--layout-header-offset);
 }
 
 .site-body {
   min-height: 100vh;
   scroll-behavior: smooth;
-  background-color: #1c1b22;
-  color: rgb(209 213 219);
+  background-color: var(--color-canvas);
+  color: var(--color-fg);
 }
 
 .site-header {
   position: fixed;
   top: 0;
-  z-index: 50;
+  z-index: var(--z-sticky);
   display: flex;
   width: 100%;
   justify-content: center;
@@ -29,10 +29,10 @@
 
 .site-main {
   width: 100%;
-  max-width: 80rem;
+  max-width: var(--layout-max-width);
   flex-grow: 1;
   margin-inline: auto;
-  padding-top: 6rem;
+  padding-top: var(--layout-header-offset);
 }
 
 .js img.image-placeholder {
