@@ -8,11 +8,33 @@ from ninja import Status
 from core.inspect import is_async
 from core.request import get_client_ip
 
-__all__ = ["rate_limit"]
+__all__ = ["ais_rate_limited", "is_rate_limited", "rate_limit"]
 
 
-def _generate_cache_key(key_prefix: str, client_ip: str) -> str:
-    return f"rate_limit:{key_prefix}:{client_ip}"
+def _generate_cache_key(key_prefix: str, subject: str) -> str:
+    return f"rate_limit:{key_prefix}:{subject}"
+
+
+def is_rate_limited(
+    key_prefix: str,
+    subject: str,
+    max_requests: int,
+    window: int,
+) -> bool:
+    cache_key = _generate_cache_key(key_prefix, subject)
+    cache.add(cache_key, 0, timeout=window)
+    return cache.incr(cache_key) > max_requests
+
+
+async def ais_rate_limited(
+    key_prefix: str,
+    subject: str,
+    max_requests: int,
+    window: int,
+) -> bool:
+    cache_key = _generate_cache_key(key_prefix, subject)
+    await cache.aadd(cache_key, 0, timeout=window)
+    return await cache.aincr(cache_key) > max_requests
 
 
 def rate_limit(key_prefix: str, max_requests: int, window: int):
@@ -24,10 +46,7 @@ def rate_limit(key_prefix: str, max_requests: int, window: int):
             if client_ip is None:
                 return await func(request, *args, **kwargs)
 
-            cache_key = _generate_cache_key(key_prefix, client_ip)
-            await cache.aadd(cache_key, 0, timeout=window)
-            current_requests = await cache.aincr(cache_key)
-            if current_requests > max_requests:
+            if await ais_rate_limited(key_prefix, client_ip, max_requests, window):
                 return Status(429, {"message": "Too many request"})
 
             # run the raw func
@@ -40,10 +59,7 @@ def rate_limit(key_prefix: str, max_requests: int, window: int):
             if client_ip is None:
                 return func(request, *args, **kwargs)
 
-            cache_key = _generate_cache_key(key_prefix, client_ip)
-            cache.add(cache_key, 0, timeout=window)
-            current_requests = cache.incr(cache_key)
-            if current_requests > max_requests:
+            if is_rate_limited(key_prefix, client_ip, max_requests, window):
                 return Status(429, {"message": "Too many request"})
 
             # run the raw func

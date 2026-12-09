@@ -1,9 +1,14 @@
 import logging
 
+from asgiref.sync import sync_to_async
+from django.http import HttpRequest
+from django.utils.html import escape
 from ninja import Router, Status
 
 from api.auth import ApiClientAuth
 from api.models import Comment, OAuthIdentity, Post
+from api.rate_limit import ais_rate_limited, rate_limit
+from api.routers.auth import oauth_session
 from api.schemas import (
     CommentIdsSchema,
     CommentResponse,
@@ -12,10 +17,115 @@ from api.schemas import (
     MessageSchema,
     NewCommentSchema,
 )
+from api.schemas.comment import (
+    BrowserCommentRequest,
+    CommentChallengeRequest,
+    CommentChallengeResponse,
+)
+from api.services.comment_pow import CommentPoW
 from api.tasks import mail_admins_task
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+
+@router.post(
+    "/browser/challenge",
+    auth=oauth_session,
+    response={
+        200: CommentChallengeResponse,
+        401: MessageSchema,
+        403: MessageSchema,
+        404: MessageSchema,
+        429: MessageSchema,
+    },
+)
+@rate_limit("comment_challenge_ip", max_requests=30, window=60)
+async def browser_comment_challenge(
+    request: HttpRequest,
+    body: CommentChallengeRequest,
+):
+    identity = await request.aoauth_identity()
+    session_key = request.session.session_key
+    if identity is None or session_key is None:
+        return Status(401, {"message": "Not authenticated"})
+
+    if await ais_rate_limited(
+        "comment_challenge_guest",
+        str(identity.guest_id),
+        max_requests=10,
+        window=60,
+    ):
+        return Status(429, {"message": "Too many requests"})
+
+    if not await Post.objects.filter(
+        pk=body.post_id,
+        status="published",
+    ).aexists():
+        return Status(404, {"message": "Post not found"})
+
+    token, difficulty, expires_at = CommentPoW.issue_challenge(
+        session_key, body.post_id
+    )
+    return {"token": token, "difficulty": difficulty, "expires_at": expires_at}
+
+
+@router.post(
+    "/browser/new",
+    auth=oauth_session,
+    response={
+        201: IdSchema,
+        400: MessageSchema,
+        401: MessageSchema,
+        403: MessageSchema,
+        404: MessageSchema,
+        409: MessageSchema,
+        429: MessageSchema,
+    },
+)
+@rate_limit("comment_submit_ip", max_requests=60, window=60)
+async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
+    identity = await request.aoauth_identity()
+    session_key = request.session.session_key
+    if identity is None or session_key is None:
+        return Status(401, {"message": "Not authenticated"})
+
+    content = body.content.strip()
+    if not content or "\x00" in content:
+        return Status(400, {"message": "Invalid comment content"})
+
+    proof = CommentPoW.verify_challenge(
+        body.token,
+        body.nonce,
+        session_key,
+        body.post_id,
+    )
+    if proof is None:
+        return Status(400, {"message": "Invalid or expired comment challenge"})
+
+    post = await Post.objects.filter(
+        pk=body.post_id,
+        status="published",
+    ).afirst()
+    if post is None:
+        return Status(404, {"message": "Post not found"})
+
+    if not await CommentPoW.consume_challenge(*proof):
+        return Status(409, {"message": "Comment challenge no longer available"})
+
+    comment = await Comment.objects.acreate(
+        content=escape(content),
+        post=post,
+        guest_id=identity.guest_id,
+    )
+    try:
+        await sync_to_async(mail_admins_task.delay)(
+            "had a new comment", f"had a new comment in post '{post.title}'"
+        )
+    except Exception:
+        logger.exception("Could not enqueue notification for comment %s", comment.pk)
+
+    return Status(201, {"id": comment.pk})
 
 
 # get comment from id

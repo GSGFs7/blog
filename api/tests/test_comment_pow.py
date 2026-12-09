@@ -1,0 +1,182 @@
+from unittest.mock import patch
+
+from django.conf import settings
+from django.core.cache import cache
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.utils.crypto import get_random_string
+
+from api.models import Comment, Guest, OAuthIdentity, OAuthProvider, Post
+from api.services.comment_pow import CommentPoW
+from api.services.oauth_session import OAUTH_IDENTITY_SESSION_KEY
+
+CHALLENGE_URL = "/api/comment/browser/challenge"
+SUBMIT_URL = "/api/comment/browser"
+
+
+class CommentProofTest(SimpleTestCase):
+    def test_pow_v1_vector(self):
+        self.assertTrue(CommentPoW.proof_matches("test-token", 1138, 13))
+        self.assertFalse(CommentPoW.proof_matches("test-token", 1138, 14))
+        self.assertFalse(CommentPoW.proof_matches("test-token", 1137, 13))
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "comment-pow-tests",
+        }
+    },
+)
+class BrowserCommentTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.post = Post.objects.create(
+            title="PoW test", content="Post", slug="pow-test", status="published"
+        )
+        cls.guest = Guest.objects.create(name="Guest", email="guest@example.com")
+        provider = OAuthProvider.objects.create(
+            provider_key="example",
+            name="Example",
+            client_id="client-id",
+            client_secret="client-secret",
+            authorization_url="https://oauth.example/authorize",
+            token_url="https://oauth.example/token",
+            userinfo_url="https://oauth.example/user",
+        )
+        cls.identity = OAuthIdentity.objects.create(
+            guest=cls.guest, provider=provider, user_id="provider-user-id"
+        )
+
+    def setUp(self):
+        cache.clear()
+        self.client, self.headers = self.make_client()
+        self.enterContext(patch.object(CommentPoW, "CHALLENGE_DIFFICULTY", 8))
+        self.notify = self.enterContext(
+            patch("api.routers.comment.mail_admins_task.delay")
+        )
+
+    def make_client(self, authenticated=True):
+        client = Client(enforce_csrf_checks=True)
+        if authenticated:
+            session = client.session
+            session[OAUTH_IDENTITY_SESSION_KEY] = self.identity.pk
+            session.save()
+        csrf_token = get_random_string(32)
+        client.cookies[settings.CSRF_COOKIE_NAME] = csrf_token
+        return client, {"X-CSRFToken": csrf_token}
+
+    def post_json(self, url, data, *, client=None, headers=None):
+        return (client or self.client).post(
+            url,
+            data,
+            content_type="application/json",
+            headers=self.headers if headers is None else headers,
+        )
+
+    def issue_proof(self):
+        response = self.post_json(CHALLENGE_URL, {"post_id": self.post.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        challenge = response.json()
+        nonce = next(
+            nonce
+            for nonce in range(10_000)
+            if CommentPoW.proof_matches(
+                challenge["token"], nonce, challenge["difficulty"]
+            )
+        )
+        return challenge, {
+            "post_id": self.post.pk,
+            "content": "<em>hello & goodbye</em>",
+            "token": challenge["token"],
+            "nonce": nonce,
+        }
+
+    def test_browser_comment_is_saved_once_as_escaped_text(self):
+        _, data = self.issue_proof()
+        response = self.post_json(SUBMIT_URL, data)
+        self.assertEqual(response.status_code, 201)
+        comment = Comment.objects.get(pk=response.json()["id"])
+        self.assertEqual(comment.guest_id, self.guest.pk)
+        self.assertEqual(comment.content, "&lt;em&gt;hello &amp; goodbye&lt;/em&gt;")
+        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
+        self.assertEqual(Comment.objects.count(), 1)
+        self.notify.assert_called_once()
+
+    def test_both_endpoints_require_oauth_session_and_csrf(self):
+        _, data = self.issue_proof()
+        anonymous, headers = self.make_client(authenticated=False)
+        for url, body in (
+            (CHALLENGE_URL, {"post_id": self.post.pk}),
+            (SUBMIT_URL, data),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.post_json(url, body, headers={}).status_code, 403)
+                response = self.post_json(url, body, client=anonymous, headers=headers)
+                self.assertEqual(response.status_code, 401)
+        self.assertFalse(Comment.objects.exists())
+
+    def test_invalid_proofs_do_not_consume_challenge(self):
+        challenge, data = self.issue_proof()
+        other_session, headers = self.make_client()
+        self.assertEqual(
+            self.post_json(
+                SUBMIT_URL, data, client=other_session, headers=headers
+            ).status_code,
+            400,
+        )
+        invalid_nonce = next(
+            nonce
+            for nonce in range(10_000)
+            if not CommentPoW.proof_matches(
+                challenge["token"], nonce, challenge["difficulty"]
+            )
+        )
+        for change in (
+            {"post_id": self.post.pk + 1},
+            {"token": f"{challenge['token']}a"},
+            {"nonce": invalid_nonce},
+            {"content": "  "},
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(
+                    self.post_json(SUBMIT_URL, data | change).status_code, 400
+                )
+        self.assertEqual(
+            self.post_json(SUBMIT_URL, data | {"nonce": 2**32}).status_code, 422
+        )
+        self.assertFalse(Comment.objects.exists())
+        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 201)
+
+    def test_expired_challenge_is_rejected(self):
+        challenge, data = self.issue_proof()
+        with patch("api.services.comment_pow.time") as clock:
+            clock.time.return_value = challenge["expires_at"]
+            self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 400)
+        self.assertFalse(Comment.objects.exists())
+
+    def test_comments_require_published_post_at_issue_and_submit(self):
+        _, data = self.issue_proof()
+        Post.objects.filter(pk=self.post.pk).update(status="draft")
+        self.assertEqual(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code, 404
+        )
+        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 404)
+        self.assertFalse(Comment.objects.exists())
+
+    def test_challenge_rate_limit_is_shared_by_sessions_for_the_same_guest(self):
+        for _ in range(10):
+            self.assertEqual(
+                self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code,
+                200,
+            )
+        other_session, headers = self.make_client()
+        response = self.post_json(
+            CHALLENGE_URL,
+            {"post_id": self.post.pk},
+            client=other_session,
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 429)
