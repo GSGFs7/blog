@@ -35,13 +35,16 @@ export function CommentList(props: { postId: number }) {
       <For each={comments()}>
         {(comment) => (
           <div class="my-4 flex w-full items-start">
-            <div class="flex w-24 shrink-0 flex-col items-center gap-1 py-1">
-              <CommentAvatar avatar={comment.avatar} guestName={comment.guest_name} />
-              <div class="group relative w-full px-2 text-center text-sm">{comment.guest_name}</div>
+            <div class="w-24 shrink-0 py-1">
+              <CommentAvatar
+                avatar={comment.avatar}
+                guestName={comment.guest_name}
+                variant="vertical"
+              />
             </div>
 
             <div class="flex min-w-0 flex-1 flex-col justify-center self-stretch border-l-2 border-gray-600/80 px-4 py-2">
-              <div class="wrap-break-word" innerHTML={comment.content} />
+              <div class="text-lg wrap-break-word" innerHTML={comment.content} />
             </div>
           </div>
         )}

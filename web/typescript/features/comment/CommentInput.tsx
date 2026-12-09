@@ -1,21 +1,62 @@
-export function CommentInput(props: {}) {
-  return (
-    <div class="my-8 rounded-2xl border border-gray-600 bg-[#1a1c25]">
-      <form class="relative" id="comment-form">
-        <textarea
-          required
-          placeholder="留个评论？"
-          class="min-h-36 w-full resize-none bg-transparent p-3 focus:outline-0 sm:min-h-48"
-          id="content"
-          name="content"
-        />
-      </form>
+import { Show } from "@solidjs/web";
 
-      <div class="flex items-center justify-between border-t border-gray-700">
-        {/* TODO */}
-        <div>{/* avatar */}</div>
-        <div>{/* commit button */}</div>
+import { buildLoginUrl } from "@/features/auth/url";
+import { useOAuthSession } from "@/features/auth/use-session";
+
+import { CommentAvatar } from "./CommentAvatar";
+
+import "./comment-input.css";
+
+export function CommentInput(props: Readonly<{ defaultAvatarUrl: string }>) {
+  const { session, loading } = useOAuthSession();
+
+  return (
+    <form
+      class="comment-input my-8"
+      onSubmit={(event) => {
+        event.preventDefault();
+
+        // TODO
+      }}
+    >
+      <textarea
+        required
+        disabled={!loading() && !session()}
+        aria-label="评论内容"
+        placeholder={loading() || session() ? "留个评论？" : "发表评论前请先登录"}
+        class="comment-input__editor"
+        name="content"
+      />
+
+      <div class="comment-input__footer">
+        <Show
+          when={session()}
+          fallback={
+            <CommentAvatar
+              avatar={props.defaultAvatarUrl}
+              guestName={loading() ? "正在确认登录状态…" : "未登录"}
+              variant="horizontal"
+              href={loading() ? undefined : buildLoginUrl(window.location)}
+              ariaLabel={loading() ? undefined : "未登录，前往登录"}
+              loading={loading()}
+            />
+          }
+        >
+          {(user) => (
+            <CommentAvatar
+              avatar={user().avatar}
+              guestName={user().name || "已登录"}
+              variant="horizontal"
+            />
+          )}
+        </Show>
+
+        <div class="comment-input__verification" />
+
+        <button class="comment-input__action" type="submit" disabled>
+          Submit
+        </button>
       </div>
-    </div>
+    </form>
   );
 }

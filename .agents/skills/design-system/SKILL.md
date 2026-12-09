@@ -39,7 +39,7 @@ All shared design values live in [web/typescript/styles/token.css](../../../web/
 Do **not** introduce a decorative global brand color across borders, icons, or card backgrounds. Reserve chromatic colors strictly for semantic meaning:
 
 - **Links & active indicators**: `--color-accent` (`#4493f8`)
-- **Primary high-contrast action (monochrome inverse)**: `--inverse-bg` (`#f0f0f0e6`) background with `--inverse-fg` (`#111827`) text, hovering to `--inverse-bg-hover` (`#c0c0c0`)
+- **Primary form / submit action**: `--color-blue-500` background with white text, hovering to `--color-blue-400` (used on login and comment submission)
 - **Status**: `--color-success` (`#3fb950`), `--color-danger` (`#f87171`)
 - **Control accents**: `--color-accent-soft` (`#a5b4fc`) for media sliders; syntax highlighting stays in GitHub Dark Primer hues
 - **Neutral hover/active states**: brighten surface slightly (`rgb(255 255 255 / 0.06)`–`0.12`) or step up border contrast rather than tinting with brand colors
@@ -48,7 +48,7 @@ Do **not** introduce a decorative global brand color across borders, icons, or c
 
 | Track | Token | Font | Scope |
 | --- | --- | --- | --- |
-| Reading / Display | `--font-sans` (`font-sans`) | `LXGW WenKai Screen` | Article prose, page titles, hero headings (`>= 16px`) |
+| Reading / Display | `--font-sans` (`font-sans`) | `LXGW WenKai Screen` | Article prose, long-form text input, page titles, hero headings (`>= 16px`) |
 | Compact UI | `--font-ui` (`font-ui`) | `system-ui, sans-serif` | Controls, tooltips, player metadata, spoiler summaries, form labels (`<= 14px`) because WenKai blurs at small sizes |
 | Technical | `--font-mono` (`font-mono`) | `Maple Mono` | Code, terminals, coordinates, timestamps, Markdown Art decorators (`#`, `[]`, `` ` ``) |
 
@@ -73,16 +73,18 @@ Keep `text-autospace: normal` on the document root for CJK/Latin spacing.
 ## Core UI Primitives
 
 - **Buttons**:
-  - `inverse`: primary CTA (`bg-(--inverse-bg) text-(--inverse-fg) hover:bg-(--inverse-bg-hover)`)
+  - `primary`: form submit / primary CTA (`bg-blue-500 text-white hover:bg-blue-400`)
   - `outline`: secondary action (`border border-border bg-transparent hover:border-border-strong`)
   - `ghost`: lightweight nav/toolbar action (`bg-transparent hover:bg-white/6`)
 - **Containers**: bordered cards (`border-border`), glass panels (`bg-glass backdrop-blur-glass-md`), recessed technical blocks (`bg-surface-subtle border-border-subtle`).
 - **Z-index ladder**: `--z-sticky` (`50`, navbar & music dock), `--z-drawer` (`60`, mobile popover menu), `--z-overlay` (`1000`, zoom backdrop & tooltips), `--z-modal` (`1001`, zoomed image).
 
+When designing or editing a multiline composer with a toolbar, read the [comment composer reference](references/comment-composer.md).
+
 ## Motion, Accessibility & Expressive Whitelist
 
 - **Durations**: `--duration-fast` (`150ms`) for color/hover/tooltips, `--duration-normal` (`200ms`) for nav/buttons, `--duration-slow` (`300ms`) for zoom/overlays.
-- **Focus visibility**: every interactive element must show a clear `:focus-visible` outline (`outline-2 outline-offset-2`). Never strip focus rings without a visible replacement.
+- **Focus visibility**: Give every interactive element a clear `:focus-visible` indicator. A composite control may show editor focus on its outer frame when the focused field is clear. Give independently focusable controls their own indicator.
 - **Reduced motion**: wrap non-essential transforms, spins, and entrance animations in `@media (prefers-reduced-motion: no-preference)` or Tailwind `motion-safe:`.
 - **Progressive enhancement**: prefer native HTML primitives (`<details>`, `popover`, `<a>`) so pages remain readable and navigable without JS.
 - **Expressive whitelist**: keep personal character intact—seasonal home partials (`web/templates/web/partials/festival/`), Markdown Art syntax decorators (`.is-decorated`), spoiler masks (`.heimu`), and ACGN easter eggs may deviate from strict minimalism when intentional.

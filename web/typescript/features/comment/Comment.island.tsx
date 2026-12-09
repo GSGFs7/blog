@@ -1,8 +1,10 @@
 import { CommentInput } from "./CommentInput";
 import { CommentList } from "./CommentList";
 
-export function Comment(props: Readonly<{ id?: unknown }>) {
+export function Comment(props: Readonly<{ id?: unknown; defaultAvatarUrl?: unknown }>) {
   const postId = () => Number(props.id);
+  const defaultAvatarUrl = () =>
+    typeof props.defaultAvatarUrl === "string" ? props.defaultAvatarUrl : "";
 
   return (
     <div class="mx-auto max-w-5xl">
@@ -12,7 +14,7 @@ export function Comment(props: Readonly<{ id?: unknown }>) {
 
       <CommentList postId={postId()} />
 
-      <CommentInput />
+      <CommentInput defaultAvatarUrl={defaultAvatarUrl()} />
     </div>
   );
 }

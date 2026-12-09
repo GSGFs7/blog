@@ -10,6 +10,10 @@ def site_meta(request):
             "GSGFs's personal blog — writing about programming, technology, and life."
         ),
         "SITE_AUTHOR": "GSGFs",
+        "SITE_DEFAULT_AVATAR_URL": (
+            "https://img.gsgfs.moe/images/raw/e9/21/"
+            "e9219023195fe475843833018eba1094e7d7793dbc1fcdaa5aae4a2d7f15175c.png"
+        ),
         "SITE_NAV_ITEM": [
             {
                 "label": "Home",
