@@ -67,6 +67,7 @@ Keep `text-autospace: normal` on the document root for CJK/Latin spacing.
   - `--radius-panel` (`0.75rem`): article frame, music cards/dock
   - `--radius-nav` (`1.5rem`): desktop navbar bottom corners
   - `9999px` (`rounded-full`): avatars, circular icon buttons
+  - **Concentric corners**: when a control or its hover background sits flush inside a large outer radius (e.g. desktop navbar bottom-left `--radius-nav`), match only that adjacent corner with `calc(outer_radius - inset)` instead of forcing pill radii onto unrelated siblings.
 - **Glass blur**: `--blur-glass-sm` (`4px`), `--blur-glass-md` (`8px`), `--blur-glass-lg` (`12px`)
 - **Icons**: Store SVGs in `web/icons/<name>.svg` and render them in Django templates via `{% load icons %}{% icon "name" size=16 class="..." %}` (`web/templatetags/icons.py`). Standard UI icons use Lucide outline SVGs (`fill="none"`, `stroke="currentColor"`, `stroke-width="2"`, `stroke-linecap="round"`, `stroke-linejoin="round"`), sized at `16px` (inline metadata), `20px` (buttons), or `24px` (navigation/controls).
 
@@ -78,7 +79,11 @@ Keep `text-autospace: normal` on the document root for CJK/Latin spacing.
   - `ghost`: lightweight nav/toolbar action (`bg-transparent hover:bg-white/6`)
 - **Containers**: bordered cards (`border-border`), glass panels (`bg-glass backdrop-blur-glass-md`), recessed technical blocks (`bg-surface-subtle border-border-subtle`).
 - **Z-index ladder**: `--z-sticky` (`50`, navbar & music dock), `--z-drawer` (`60`, mobile popover menu), `--z-overlay` (`1000`, zoom backdrop & tooltips), `--z-modal` (`1001`, zoomed image).
-
+- **Show state through UI, not prose**: communicate state and affordance with compact visual cues (icons, rings, active markers) rather than explanatory text labels everywhere; keep full descriptions in `aria-label` / `title` (e.g. an upward arrow inside the reading-progress ring signals "back to top", so visible text only shows the `tabular-nums` percentage).
+- **Navbar & global chrome**:
+  - Give every interactive navbar item (brand, back-to-top, links, avatar, menu buttons) the same lightweight hover/focus background (`rgb(255 255 255 / 0.06)` over `--duration-normal`).
+  - When adding hover padding to edge-aligned items, offset with a matching negative inline margin so visual alignment stays fixed, and keep icons optically centered without ad-hoc vertical nudges inside padded hit targets.
+  - Keep behaviors on shared global chrome consistent across all scrollable pages rather than restricting them to one page type; adapt the underlying metric per page (e.g. `<article>` bounds on posts, document scroll on other long pages, inactive on short pages).
 - **Wide borderless lists**: inside `max-w-5xl` containers, balance transparent rows with full-width `1px` `--color-border-subtle` rules, stronger vertical dividers (`3px` `--color-border`) for structural splits, and a low-contrast right-edge anchor (e.g. top-right `tabular-nums` index) so short rows do not feel left-heavy. Keep timestamps secondary to prose (below/out-of-flow rather than crowning short replies) and make tall side-rail identity columns `position: sticky; top: calc(var(--layout-nav-height) + 1rem)`.
 
 When designing or editing the comment section, read the [comment composer reference](references/comment-composer.md) and [comment list reference](references/comment-list.md).
@@ -86,6 +91,7 @@ When designing or editing the comment section, read the [comment composer refere
 ## Motion, Accessibility & Expressive Whitelist
 
 - **Durations**: `--duration-fast` (`150ms`) for color/hover/tooltips, `--duration-normal` (`200ms`) for nav/buttons, `--duration-slow` (`300ms`) for zoom/overlays.
+- **Restrained hover & progress motion**: when an element already shows a clear hover background, avoid stacking secondary icon shifts or color changes on hover. Render circular progress indicators clockwise from 12 o'clock with `tabular-nums` for live numbers (with SVG `pathLength="100"`, use `px` units inside `calc()` for `stroke-dashoffset` so Firefox parses it reliably).
 - **Focus visibility**: Give every interactive element a clear `:focus-visible` indicator. A composite control may show editor focus on its outer frame when the focused field is clear. Give independently focusable controls their own indicator.
 - **Reduced motion**: wrap non-essential transforms, spins, and entrance animations in `@media (prefers-reduced-motion: no-preference)` or Tailwind `motion-safe:`.
 - **Progressive enhancement**: prefer native HTML primitives (`<details>`, `popover`, `<a>`) so pages remain readable and navigable without JS.

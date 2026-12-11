@@ -4,15 +4,60 @@
   <div class="site-navbar__shell">
     <div class="site-navbar__inner">
       {# Logo #}
-      <a
-        class="site-navbar__brand"
-        href="/"
-        preload="mouseover"
+      <div
+        class="site-navbar__brand-slot"
+        data-reading-progress-slot
+        data-behavior="reading-progress"
       >
-        {% icon "lollipop" size=24 class="site-navbar__brand-icon site-navbar__brand-logo" %}
-        {% icon "refresh-cw" size=24 class="site-navbar__brand-icon site-navbar__brand-loader" %}
-        <span class="site-navbar__brand-text">{{ SITE_TITLE }}</span>
-      </a>
+        <a
+          class="site-navbar__brand"
+          href="/"
+          preload="mouseover"
+        >
+          {% icon "lollipop" size=24 class="site-navbar__brand-icon site-navbar__brand-logo" %}
+          {% icon "refresh-cw" size=24 class="site-navbar__brand-icon site-navbar__brand-loader" %}
+          <span class="site-navbar__brand-text">{{ SITE_TITLE }}</span>
+        </a>
+
+        <button
+          type="button"
+          class="site-navbar__back-to-top"
+          aria-label="回到顶部"
+          title="回到顶部"
+          tabindex="-1"
+          aria-hidden="true"
+        >
+          <svg
+            class="site-navbar__progress-ring"
+            viewBox="0 0 24 24"
+            width="24"
+            height="24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              class="site-navbar__progress-track"
+              cx="12"
+              cy="12"
+              r="10"
+              pathLength="100"
+            />
+            <circle
+              class="site-navbar__progress-bar"
+              cx="12"
+              cy="12"
+              r="10"
+              pathLength="100"
+              transform="rotate(-90 12 12)"
+            />
+            <path
+              class="site-navbar__progress-arrow"
+              d="M12 15.5V8.5M9 11.5L12 8.5l3 3"
+            />
+          </svg>
+          <span class="site-navbar__progress-text" data-reading-progress-text>0%</span>
+        </button>
+      </div>
 
       {# Item #}
       <div class="site-navbar__links-wrap">
