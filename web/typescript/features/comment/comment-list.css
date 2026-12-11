@@ -1,0 +1,132 @@
+@import "../../styles/layers.css";
+
+@layer components {
+  .comment-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .comment-list__group {
+    display: flex;
+    align-items: stretch;
+    padding-block: 1rem;
+  }
+
+  .comment-list__group + .comment-list__group {
+    border-top: 1px solid var(--color-border-subtle);
+  }
+
+  .comment-list__author {
+    position: sticky;
+    top: calc(var(--layout-nav-height) + 1rem);
+    width: 6rem;
+    flex-shrink: 0;
+    align-self: flex-start;
+    padding-block: 0.125rem;
+    padding-inline-end: 0.75rem;
+  }
+
+  .comment-list__entries {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    border-left: 3px solid var(--color-border);
+    padding-inline-start: 1.125rem;
+  }
+
+  .comment-list__entry {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    padding-top: 0.125rem;
+    padding-bottom: 1.5rem;
+  }
+
+  .comment-list__entry + .comment-list__entry {
+    margin-top: 0.75rem;
+    border-top: 1px solid color-mix(in oklab, var(--color-border-subtle) 65%, transparent);
+    padding-top: 0.75rem;
+  }
+
+  .comment-list__time {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: 0;
+    color: var(--color-fg-muted);
+    opacity: 0.72;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.25;
+    transition: opacity var(--duration-fast);
+  }
+
+  .comment-list__entry:hover .comment-list__time {
+    opacity: 1;
+  }
+
+  .comment-list__content {
+    flex: 1;
+    min-width: 0;
+    color: var(--color-fg);
+    font-size: 1rem;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+  }
+
+  .comment-list__content > :first-child {
+    margin-top: 0;
+  }
+
+  .comment-list__content > :last-child {
+    margin-bottom: 0;
+  }
+
+  .comment-list__content p + p {
+    margin-top: 0.5rem;
+  }
+
+  .comment-list__content a {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .comment-list__content code {
+    border-radius: var(--radius-control);
+    background: var(--color-surface-subtle);
+    padding: 0.125em 0.35em;
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+  }
+
+  .comment-list__index {
+    flex-shrink: 0;
+    align-self: flex-start;
+    color: color-mix(in oklab, var(--color-fg-muted) 32%, transparent);
+    font-family: var(--font-mono);
+    font-size: clamp(2rem, 4vw, 2.75rem);
+    font-weight: 700;
+    line-height: 0.9;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    user-select: none;
+    transition: color var(--duration-fast);
+  }
+
+  .comment-list__entry:hover .comment-list__index {
+    color: color-mix(in oklab, var(--color-fg-muted) 52%, transparent);
+  }
+
+  .comment-list__empty {
+    padding-block: 1.25rem;
+    color: var(--color-fg-muted);
+    font-family: var(--font-ui);
+    font-size: 0.875rem;
+  }
+}

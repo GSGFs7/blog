@@ -20,6 +20,7 @@ from api.services.oauth_session import OAUTH_IDENTITY_SESSION_KEY
 
 CHALLENGE_URL = "/api/comment/browser/challenge"
 SUBMIT_URL = "/api/comment/browser/new"
+CAPTCHA_URL = "/api/comment/browser/captcha"
 
 
 class CommentProofTest(SimpleTestCase):
@@ -113,6 +114,18 @@ class BrowserCommentTest(TestCase):
         self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
         self.assertEqual(Comment.objects.count(), 1)
         self.notify.assert_called_once()
+
+    def test_get_current_captcha_mode_requires_oauth_and_disables_caching(self):
+        anonymous, _ = self.make_client(authenticated=False)
+        self.assertEqual(anonymous.get(CAPTCHA_URL).status_code, 401)
+
+        response = self.client.get(CAPTCHA_URL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"mode": "pow"})
+        self.assertIn("no-store", response["Cache-Control"])
+
+        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        self.assertEqual(self.client.get(CAPTCHA_URL).json(), {"mode": "none"})
 
     def test_both_endpoints_require_oauth_session_and_csrf(self):
         _, data = self.issue_proof()

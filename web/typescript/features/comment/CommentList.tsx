@@ -1,54 +1,102 @@
-import { createMemo, For, Loading, onCleanup } from "solid-js";
+import { Show } from "@solidjs/web";
+import { createMemo, For } from "solid-js";
 
 import { CommentAvatar } from "./CommentAvatar";
-import { CommentListItem } from "./schema";
+import type { CommentListItem } from "./schema";
 
-export function CommentList(props: { postId: number }) {
-  const comments = createMemo(async () => {
-    const postId = props.postId;
-    const controller = new AbortController();
-    onCleanup(() => controller.abort());
+import "./comment-list.css";
 
-    try {
-      const resp = await fetch(`/api/comment/post/${postId}/all`, {
-        signal: controller.signal,
+interface CommentEntry {
+  comment: CommentListItem;
+  floor: number;
+}
+
+interface CommentGroup {
+  guestId: string;
+  guestName: string;
+  avatar: string;
+  entries: CommentEntry[];
+}
+
+function formatCommentTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function groupComments(items: readonly CommentListItem[]): CommentGroup[] {
+  const groups: CommentGroup[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const comment = items[i];
+    const last = groups[groups.length - 1];
+    const sameAuthor =
+      last &&
+      comment.guest_id !== "" &&
+      last.guestId === comment.guest_id &&
+      last.guestName === comment.guest_name &&
+      last.avatar === comment.avatar;
+
+    if (sameAuthor) {
+      last.entries.push({ comment, floor: i + 1 });
+    } else {
+      groups.push({
+        guestId: comment.guest_id,
+        guestName: comment.guest_name,
+        avatar: comment.avatar,
+        entries: [{ comment, floor: i + 1 }],
       });
-      if (!resp.ok) {
-        console.error("[Comment]: fetch error", resp.status);
-        return [] as CommentListItem[];
-      }
-
-      const data = (await resp.json()) as { comments: CommentListItem[] };
-      return data.comments;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return [] as CommentListItem[];
-      }
-
-      console.error("[Comment]: fetch error", err);
-      return [] as CommentListItem[];
     }
-  });
+  }
+  return groups;
+}
+
+export function CommentList(props: { comments: readonly CommentListItem[] }) {
+  const groups = createMemo(() => groupComments(props.comments));
 
   return (
-    <Loading fallback={null}>
-      <For each={comments()}>
-        {(comment) => (
-          <div class="my-4 flex w-full items-start">
-            <div class="w-24 shrink-0 py-1">
-              <CommentAvatar
-                avatar={comment.avatar}
-                guestName={comment.guest_name}
-                variant="vertical"
-              />
-            </div>
+    <Show when={props.comments.length > 0} fallback={<p class="comment-list__empty">暂无评论</p>}>
+      <div class="comment-list">
+        <For each={groups()}>
+          {(group) => (
+            <div class="comment-list__group">
+              <div class="comment-list__author">
+                <CommentAvatar
+                  avatar={group.avatar}
+                  guestName={group.guestName}
+                  variant="vertical"
+                />
+              </div>
 
-            <div class="flex min-w-0 flex-1 flex-col justify-center self-stretch border-l-2 border-gray-600/80 px-4 py-2">
-              <div class="text-lg wrap-break-word" innerHTML={comment.content} />
+              <div class="comment-list__entries">
+                <For each={group.entries}>
+                  {({ comment, floor }) => {
+                    const formattedTime = formatCommentTime(comment.created_at);
+                    return (
+                      <article class="comment-list__entry">
+                        <div class="comment-list__content" innerHTML={comment.content} />
+                        <Show when={formattedTime}>
+                          <time
+                            class="comment-list__time"
+                            datetime={comment.created_at}
+                            title={comment.created_at}
+                          >
+                            {formattedTime}
+                          </time>
+                        </Show>
+                        <span class="comment-list__index">#{floor}</span>
+                      </article>
+                    );
+                  }}
+                </For>
+              </div>
             </div>
-          </div>
-        )}
-      </For>
-    </Loading>
+          )}
+        </For>
+      </div>
+    </Show>
   );
 }

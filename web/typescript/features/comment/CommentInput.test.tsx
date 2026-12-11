@@ -24,7 +24,7 @@ test("shows loading state then signed-out login link and disables editor", async
       }),
   );
 
-  render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} />);
+  render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} postId={1} onPosted={vi.fn()} />);
 
   const editor = screen.getByRole("textbox", { name: "评论内容" });
   expect(editor).toHaveAttribute("placeholder", "留个评论？");
@@ -47,22 +47,21 @@ test("shows loading state then signed-out login link and disables editor", async
 });
 
 test("shows signed-in user identity and keeps editor enabled", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        identity_id: 1,
-        guest_id: "00000000-0000-0000-0000-000000000001",
-        provider_key: "github",
-        user_id: "42",
-        name: "Alice",
-        email: "alice@example.com",
-        avatar: "https://img.gsgfs.moe/avatars/alice.webp",
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    ),
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    url === "/api/comment/browser/captcha"
+      ? Response.json({ mode: "none" })
+      : Response.json({
+          identity_id: 1,
+          guest_id: "00000000-0000-0000-0000-000000000001",
+          provider_key: "github",
+          user_id: "42",
+          name: "Alice",
+          email: "alice@example.com",
+          avatar: "https://img.gsgfs.moe/avatars/alice.webp",
+        }),
   );
 
-  render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} />);
+  render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} postId={1} onPosted={vi.fn()} />);
 
   const avatarImg = await screen.findByAltText("Alice's avatar");
   expect(avatarImg).toHaveAttribute("src", "https://img.gsgfs.moe/avatars/alice.webp");
@@ -73,4 +72,6 @@ test("shows signed-in user identity and keeps editor enabled", async () => {
   const editor = screen.getByRole("textbox", { name: "评论内容" });
   expect(editor).not.toBeDisabled();
   expect(editor).toHaveAttribute("placeholder", "留个评论？");
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Submit" })).toBeEnabled());
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
 });

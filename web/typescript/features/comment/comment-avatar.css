@@ -53,7 +53,13 @@
 
   .comment-avatar--vertical .comment-avatar__name {
     width: 100%;
-    padding-inline: 0.5rem;
+    overflow: hidden;
+    padding-inline: 0.25rem;
+    color: var(--color-fg-strong);
+    font-family: var(--font-ui);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .comment-avatar[href]:hover .comment-avatar__name {

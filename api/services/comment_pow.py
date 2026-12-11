@@ -9,7 +9,7 @@ from django.utils.crypto import salted_hmac
 
 class CommentPoW:
     CHALLENGE_TTL = 120
-    CHALLENGE_DIFFICULTY = 16
+    CHALLENGE_DIFFICULTY = 20
     CHALLENGE_SALT = "blog-comment-pow-v1"
     PROOF_PREFIX = b"blog-comment-pow-v1\x00"
 

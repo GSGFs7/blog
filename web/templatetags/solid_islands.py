@@ -31,13 +31,18 @@ def _get_solid_wrapper(dev: bool) -> str:
 
 @register.simple_tag
 def solid_island(name: str, **props):
-    # in dev mode, we don't need placeholder
-    if not settings.SOLID_ISLANDS_SSR:
+    islands = (
+        _load_manifest(_manifest_path())["islands"]
+        # in dev mode, we don't need placeholder
+        if settings.SOLID_ISLANDS_SSR
+        else {}
+    )
+    if name not in islands:
         tmplt = _get_solid_wrapper(dev=True)
         return format_html(tmplt, name, json.dumps(props, separators=(",", ":")), "")
 
     tmplt = _get_solid_wrapper(dev=False)
-    item = _load_manifest(_manifest_path())["islands"][name]
+    item = islands[name]
     merged_props = {**item.get("props", {}), **props}
     html = item["html"]
     return format_html(

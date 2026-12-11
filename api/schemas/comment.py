@@ -1,7 +1,7 @@
 """Comment schemas."""
 
 import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from ninja.schema import Schema
@@ -66,6 +66,10 @@ class CommentChallengeResponse(Schema):
     token: str
     difficulty: int
     expires_at: int
+
+
+class CommentCaptchaResponse(Schema):
+    mode: Literal["none", "pow", "turnstile"]
 
 
 class BrowserCommentRequest(CommentChallengeRequest):

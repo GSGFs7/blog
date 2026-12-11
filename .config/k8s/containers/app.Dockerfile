@@ -14,17 +14,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_NO_DEV=1 \
     DOCKER_ENV="True" \
-    PATH="/app/.venv/bin:/usr/bin/vendor_perl:$PATH"
+    PATH="/app/.venv/bin:/home/user/.cargo/bin:/usr/bin/vendor_perl:$PATH"
 
 # Install system dependencies and create user
 RUN pacman-key --init && \
     pacman-key --populate archlinux && \
-    pacman -Syu --noconfirm base-devel uv perl-image-exiftool libjpeg-turbo git nodejs pnpm && \
+    pacman -Syu --noconfirm base-devel uv perl-image-exiftool libjpeg-turbo git nodejs pnpm rustup && \
     rm -rf /etc/pacman.d/gnupg/ /var/cache/pacman/pkg/ && \
     useradd -m -u 1000 user && \
     chown user:user /app
 
 USER user
+
+COPY rust-toolchain.toml /app/
+RUN rustup set profile minimal && cargo --version
 
 # Pre-install Python and frontend dependencies
 COPY --chown=user:user pyproject.toml uv.lock package.json pnpm-lock.yaml pnpm-workspace.yaml /app/

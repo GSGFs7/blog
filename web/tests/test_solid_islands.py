@@ -28,6 +28,18 @@ class SolidIslandsTestCase(SimpleTestCase):
 
     @override_settings(SOLID_ISLANDS_SSR=True)
     @patch("web.templatetags.solid_islands._load_manifest")
+    def test_comment_island_renders_on_the_client_with_ssr_enabled(self, load_manifest):
+        load_manifest.return_value = self.manifest
+        template = Template("{% load solid_islands %}{% solid_island 'Comment' id=3 %}")
+        rendered = template.render(Context({}))
+
+        load_manifest.assert_called_once()
+        self.assertIn('data-solid-island="Comment"', rendered)
+        self.assertNotIn("data-solid-ssr", rendered)
+        self.assertIn("&quot;id&quot;:3", rendered)
+
+    @override_settings(SOLID_ISLANDS_SSR=True)
+    @patch("web.templatetags.solid_islands._load_manifest")
     def test_server_rendered_wrapper_uses_manifest(self, load_manifest):
         load_manifest.return_value = self.manifest
         template = Template("{% load solid_islands %}{% solid_island 'Counter' %}")

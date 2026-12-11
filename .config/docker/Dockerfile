@@ -25,9 +25,12 @@ ENV SENTENCE_TRANSFORMERS_HOME=${SENTENCE_TRANSFORMERS_HOME}
 # Install system dependencies
 RUN pacman-key --init && \
     pacman-key --populate archlinux && \
-    pacman -Syu --noconfirm base-devel uv perl-image-exiftool libjpeg-turbo git supervisor nodejs pnpm && \
+    pacman -Syu --noconfirm base-devel uv perl-image-exiftool libjpeg-turbo git supervisor nodejs pnpm rustup && \
     useradd -m -u 1000 user && \
     chown user /app
+
+COPY rust-toolchain.toml /app/
+RUN rustup set profile minimal && cargo --version
 
 # Pre-install Python and frontend dependencies
 COPY --chown=user:user pyproject.toml uv.lock package.json pnpm-lock.yaml pnpm-workspace.yaml /app/

@@ -13,7 +13,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN pacman-key --init && \
     pacman-key --populate archlinux && \
-    pacman -Syu --noconfirm base-devel uv rust perl-image-exiftool libjpeg-turbo git nodejs pnpm && \
+    pacman -Syu --noconfirm base-devel uv rustup perl-image-exiftool libjpeg-turbo git nodejs pnpm && \
     rm -rf /var/cache/pacman/pkg/*
+
+COPY rust-toolchain.toml /app/
+RUN rustup set profile minimal && cargo --version
+
+COPY native/pow /app/native/pow
+RUN cargo fetch --locked --manifest-path native/pow/Cargo.toml
 
 EXPOSE 8000

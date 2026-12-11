@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -8,6 +9,26 @@ import { playwright } from "@vitest/browser-playwright";
 import Sonda from "sonda/vite";
 import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+
+const powCrate = resolve(import.meta.dirname, "native/pow");
+const powTarget = resolve(powCrate, "target");
+const powWasm = resolve(powTarget, "wasm32-unknown-unknown/release/pow.wasm");
+
+function buildCommentPow() {
+  execFileSync(
+    "cargo",
+    [
+      "build",
+      "--locked",
+      "--release",
+      "--target",
+      "wasm32-unknown-unknown",
+      "--target-dir",
+      powTarget,
+    ],
+    { cwd: powCrate, stdio: "inherit", env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: "" } },
+  );
+}
 
 // reload entre page when django template has updated
 const djangoTemplateReload = (): Plugin => ({
@@ -183,24 +204,24 @@ function getPort(value: string | undefined, defaultPort: number): number {
   return port;
 }
 
-export default defineConfig(({ command, isSsrBuild, mode }) => {
+export default defineConfig(({ command, isPreview, isSsrBuild, mode }) => {
   const vitePort = getPort(loadEnv(mode, process.cwd(), "").VITE_PORT, 5173);
-  let rolldownInputs: Record<string, string>;
-  if (isSsrBuild) {
-    rolldownInputs = {
-      ssr: "web/typescript/ssr.tsx",
-    };
-  } else {
-    rolldownInputs = {
-      index: "web/typescript/index.tsx",
-      loadTheme: "web/typescript/core/theme.ts",
-      globalCss: "web/typescript/styles/globals.css",
-      fontCss: "web/typescript/styles/font.css",
-      markdownCss: "web/typescript/styles/markdown.css",
-      // admin
-      admin: "web/typescript/admin/index.ts",
-    };
+  if (!isSsrBuild && !isPreview) {
+    buildCommentPow();
   }
+  const rolldownInputs: Record<string, string> = isSsrBuild
+    ? {
+        ssr: "web/typescript/ssr.tsx",
+      }
+    : {
+        index: "web/typescript/index.tsx",
+        loadTheme: "web/typescript/core/theme.ts",
+        globalCss: "web/typescript/styles/globals.css",
+        fontCss: "web/typescript/styles/font.css",
+        markdownCss: "web/typescript/styles/markdown.css",
+        // admin
+        admin: "web/typescript/admin/index.ts",
+      };
 
   return {
     base: command === "build" ? "./" : "/",
@@ -224,13 +245,17 @@ export default defineConfig(({ command, isSsrBuild, mode }) => {
         }),
     ],
     resolve: {
-      alias: { "@": resolve(import.meta.dirname, "web/typescript") },
+      alias: {
+        "@": resolve(import.meta.dirname, "web/typescript"),
+        "virtual:comment-pow": `${powWasm}?url`,
+      },
       ...(mode === "test" ? { conditions: ["solid", "browser"] } : {}),
     },
     optimizeDeps: {
       // runtime-imported by the music islands, pre-bundle to avoid a dev reload on first use
       include: ["@tokenizer/http", "music-metadata"],
     },
+    worker: { format: "es" },
     build: {
       outDir: isSsrBuild ? "web/static/ssr" : "web/static/dist",
       assetsDir: "",
@@ -278,7 +303,7 @@ export default defineConfig(({ command, isSsrBuild, mode }) => {
     server: {
       port: vitePort,
       strictPort: true,
-      origin: `http://localhost:${vitePort}`,
+      origin: mode === "test" ? undefined : `http://localhost:${vitePort}`,
       headers: {
         "Cross-Origin-Resource-Policy": "cross-origin",
       },

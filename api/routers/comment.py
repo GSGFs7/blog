@@ -19,6 +19,7 @@ from api.schemas import (
 )
 from api.schemas.comment import (
     BrowserCommentRequest,
+    CommentCaptchaResponse,
     CommentChallengeRequest,
     CommentChallengeResponse,
 )
@@ -29,6 +30,17 @@ from core.request import get_client_ip
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+
+@router.get(
+    "/browser/captcha",
+    auth=oauth_session,
+    response={200: CommentCaptchaResponse, 401: MessageSchema, 429: MessageSchema},
+)
+@rate_limit("comment_captcha_ip", max_requests=60, window=60)
+async def browser_comment_captcha(request: HttpRequest):
+    captcha = await Captcha.acurrent()
+    return {"mode": captcha.mode}
 
 
 @router.post(
@@ -42,7 +54,7 @@ logger = logging.getLogger(__name__)
         429: MessageSchema,
     },
 )
-@rate_limit("comment_challenge_ip", max_requests=30, window=60)
+@rate_limit("comment_challenge_ip", max_requests=60, window=60)
 async def browser_comment_challenge(
     request: HttpRequest,
     body: CommentChallengeRequest,

@@ -8,3 +8,7 @@ export interface CommentListItem {
   updated_at: string;
   avatar: string;
 }
+
+export interface CommentListResponse {
+  comments: CommentListItem[];
+}

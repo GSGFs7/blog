@@ -11,7 +11,7 @@ The comment composer follows the article's reading typography and surface while 
 ## Toolbar
 
 - Put the avatar and name on the left. While session state is loading, render a non-interactive container with `role="status"` and a reduced-motion-aware avatar pulse. For a signed-out visitor, pair the site's default avatar image with `未登录` and make the group the login link. Dim the link text on hover with `--color-fg-muted`, matching the site footer. Truncate long names so the primary action stays visible.
-- Reserve a column immediately before `Submit` for human verification. The column uses the smaller of `9rem` and 30% of the toolbar's available width. It stays empty until verification is integrated.
+- Place the PoW verification control immediately before `Submit`, separated by a subtle vertical rule, with inline verifying spinner, checked state, and error alert text inside the control.
 - Match the login page's admin action with a blue-500 fill, white text, and a blue-400 hover fill when enabled. The comment button has an 84px minimum width, a 36px minimum height, and an 8px radius. Use reduced opacity and the `not-allowed` cursor when disabled.
 
 [Composer markup](../../../../web/typescript/features/comment/CommentInput.tsx) · [Composer styles](../../../../web/typescript/features/comment/comment-input.css) · [Avatar styles](../../../../web/typescript/features/comment/comment-avatar.css) · [Admin login](../../../../web/templates/web/pages/login.html)

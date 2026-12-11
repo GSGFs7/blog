@@ -79,7 +79,9 @@ Keep `text-autospace: normal` on the document root for CJK/Latin spacing.
 - **Containers**: bordered cards (`border-border`), glass panels (`bg-glass backdrop-blur-glass-md`), recessed technical blocks (`bg-surface-subtle border-border-subtle`).
 - **Z-index ladder**: `--z-sticky` (`50`, navbar & music dock), `--z-drawer` (`60`, mobile popover menu), `--z-overlay` (`1000`, zoom backdrop & tooltips), `--z-modal` (`1001`, zoomed image).
 
-When designing or editing a multiline composer with a toolbar, read the [comment composer reference](references/comment-composer.md).
+- **Wide borderless lists**: inside `max-w-5xl` containers, balance transparent rows with full-width `1px` `--color-border-subtle` rules, stronger vertical dividers (`3px` `--color-border`) for structural splits, and a low-contrast right-edge anchor (e.g. top-right `tabular-nums` index) so short rows do not feel left-heavy. Keep timestamps secondary to prose (below/out-of-flow rather than crowning short replies) and make tall side-rail identity columns `position: sticky; top: calc(var(--layout-nav-height) + 1rem)`.
+
+When designing or editing the comment section, read the [comment composer reference](references/comment-composer.md) and [comment list reference](references/comment-list.md).
 
 ## Motion, Accessibility & Expressive Whitelist
 
