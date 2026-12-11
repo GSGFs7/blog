@@ -1,13 +1,5 @@
-from typing import Any
-
-import orjson
-from django.http import HttpRequest
 from ninja import NinjaAPI
 from ninja.errors import HttpError
-from ninja.parser import Parser
-from ninja.renderers import BaseRenderer
-from ninja.responses import NinjaJSONEncoder
-from ninja.types import DictStrAny
 
 from accounts.decorators import otp_staff_required
 
@@ -23,35 +15,11 @@ from .routers.page import router as page_router
 from .routers.post import router as posts_router
 from .routers.root import router as root_router
 
-
-# useless, 1.00x faster in real world
-class UltraSpeedJSONParser(Parser):
-    def parse_body(self, request: HttpRequest) -> DictStrAny:
-        return orjson.loads(request.body)
-
-
-# useless, 1.03x faster in real world
-class UltraSpeedJSONRender(BaseRenderer):
-    media_type = "application/json"
-    encoder = NinjaJSONEncoder()
-
-    def render(
-        self,
-        request: HttpRequest,
-        data: Any,
-        *,
-        response_status: int,
-    ) -> Any:
-        return orjson.dumps(data, default=self.encoder.default)
-
-
 api = NinjaAPI(
     title="GSGFs blog API",
     description="GSGFs blog backend API",
     version="1.0.0",
     urls_namespace="api",
-    parser=UltraSpeedJSONParser(),
-    renderer=UltraSpeedJSONRender(),
     docs_decorator=otp_staff_required,
 )
 
