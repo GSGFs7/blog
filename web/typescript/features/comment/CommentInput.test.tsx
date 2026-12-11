@@ -42,7 +42,7 @@ test("shows loading state then signed-out login link and disables editor", async
   expect(loginLink).toHaveAttribute("hx-boost", "false");
   expect(loginLink).toHaveTextContent("未登录");
   expect(editor).toBeDisabled();
-  expect(editor).toHaveAttribute("placeholder", "发表评论前请先登录");
+  expect(editor).toHaveAttribute("placeholder", "评论前请先登录");
   expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
 });
 

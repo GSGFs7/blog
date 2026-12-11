@@ -168,18 +168,18 @@ test("keeps preserved avatar across navigations without refetching and reverts o
 });
 
 test("applies cached avatar synchronously before oauth/me resolves", async () => {
-  window.sessionStorage.setItem(
-    "site-navbar-avatar-v1",
-    JSON.stringify({ name: "Alice", avatar: "/media/mirror/aa/bb/cached.webp" }),
-  );
-
+  const preview = { name: "Alice", avatar: "/media/mirror/aa/bb/cached.webp" };
   let resolveFetch!: (resp: Response) => void;
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    () =>
-      new Promise<Response>((resolve) => {
-        resolveFetch = resolve;
-      }),
-  );
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+  await oauthSession.load();
+  oauthSession.reset();
 
   document.body.innerHTML = defaultNavbarHtml;
   teardown = setupTestBehaviors(authBehaviors);
@@ -189,28 +189,15 @@ test("applies cached avatar synchronously before oauth/me resolves", async () =>
   expect(img?.getAttribute("src")).toBe("/media/mirror/aa/bb/cached.webp");
   expect(document.querySelector(".site-navbar__avatar-link")?.getAttribute("href")).toBe("/user");
 
-  resolveFetch(
-    new Response(JSON.stringify({ name: "Alice", avatar: "/media/mirror/aa/bb/cached.webp" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
-  await Promise.resolve();
+  resolveFetch(Response.json(preview));
+  await oauthSession.load();
 
   expect(document.querySelector<HTMLImageElement>(".site-navbar__avatar")).toBe(img);
 });
 
 test("logout-form clears cached session and updates auth-link on submit", async () => {
-  window.sessionStorage.setItem(
-    "site-navbar-avatar-v1",
-    JSON.stringify({ name: "Alice", avatar: "/media/mirror/aa/bb/cached.webp" }),
-  );
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ name: "Alice", avatar: "/media/mirror/aa/bb/cached.webp" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
+  const preview = { name: "Alice", avatar: "/media/mirror/aa/bb/cached.webp" };
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(preview));
 
   document.body.innerHTML = `
     <a id="mobile-auth" href="/login" data-behavior="auth-link" data-auth-label="Account">Login</a>
@@ -226,12 +213,13 @@ test("logout-form clears cached session and updates auth-link on submit", async 
     expect(mobileLink.getAttribute("href")).toBe("/user");
     expect(mobileLink.textContent).toBe("Alice");
   });
+  expect(oauthSession.readPreview()).toEqual(preview);
 
   const form = document.getElementById("logout") as HTMLFormElement;
   form.addEventListener("submit", (event) => event.preventDefault());
   fireEvent.submit(form);
 
-  expect(window.sessionStorage.getItem("site-navbar-avatar-v1")).toBeNull();
+  expect(oauthSession.readPreview()).toBeNull();
   expect(mobileLink.getAttribute("href")).toBe("/login");
   expect(mobileLink.textContent).toBe("Login");
 });

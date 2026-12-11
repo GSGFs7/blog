@@ -106,14 +106,13 @@ test("retains the last confirmed session when a refresh returns a server error",
 
 test("logout sends X-CSRFToken, clears session cache, and notifies listeners", async () => {
   document.cookie = "csrftoken=secret-csrf-token; path=/";
-  window.sessionStorage.setItem(
-    "site-navbar-avatar-v1",
-    JSON.stringify({ name: "Ada", avatar: "https://img.gsgfs.moe/mirror/11/22/ada.webp" }),
-  );
-
+  const preview = { name: "Ada", avatar: "https://img.gsgfs.moe/mirror/11/22/ada.webp" };
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
-    .mockResolvedValue(new Response(null, { status: 204 }));
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await store.load();
+  expect(store.readPreview()).toEqual(preview);
   const listener = vi.fn();
   const unsubscribe = store.subscribe(listener);
 
