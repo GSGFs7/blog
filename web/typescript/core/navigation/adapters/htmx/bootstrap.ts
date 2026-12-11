@@ -2,6 +2,8 @@ import htmx from "htmx.org";
 import "htmx-ext-head-support";
 import "htmx-ext-preload";
 
+import { getCsrfToken } from "@/core/http/csrf";
+
 import { readPageProtocol, readSessionStorage, syncHtmxHistoryGeneration } from "../../contracts";
 import { setupPageTransition } from "../../runtime";
 import { setupHtmxPageLifecycle } from "./adapter";
@@ -26,21 +28,8 @@ if (sessionStorage) {
 setupHtmxPageLifecycle(document, { currentProtocol });
 setupPageTransition(document);
 
-// get the csrf token from cookies
-// double submit cookie
-// a cookie in HTTP header(X-CSRFToken), a cookie in normal cookie header
-// because cross site cookie isolation, it's safe if cookie match
-const getCsrfToken = (): string | null => {
-  return (
-    document.cookie
-      .split("; ")
-      .find((row) => row.startsWith("csrftoken="))
-      ?.split("=")[1] ?? null
-  );
-};
-
 document.body.addEventListener("htmx:configRequest", (event) => {
-  const csrfToken = getCsrfToken();
+  const csrfToken = getCsrfToken(document);
   if (!csrfToken) {
     return;
   }

@@ -7,7 +7,7 @@ const bootstrapMocks = vi.hoisted(() => ({
   cleanup: vi.fn(),
 }));
 
-vi.mock("@/core/bootstrap", () => ({
+vi.mock("@/core/islands/bootstrap", () => ({
   bootstrap: bootstrapMocks.bootstrap,
   cleanup: bootstrapMocks.cleanup,
 }));

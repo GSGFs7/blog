@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { cleanup, type IslandElement } from "@/core/bootstrap";
+import { cleanup, type IslandElement } from "@/core/islands/bootstrap";
 
 import {
   APP_PAGE_EVENT,

@@ -42,12 +42,11 @@ steps:
       REMOTE_EMBEDDING_MODEL_NAME: embeddinggemma-300m
       UV_VENV_COPY: "1"
       UV_LINK_MODE: "copy"
-      RUSTUP_TOOLCHAIN: nightly
     commands:
       # env setup
       - pacman -Syu base-devel uv git python perl-image-exiftool nodejs pnpm chromium firefox rustup --noconfirm
-      - rustup toolchain install nightly --profile minimal --component rustfmt,clippy
-      - rustup default nightly
+      - rustup set profile minimal
+      - cargo --version
       - ln -s /usr/bin/vendor_perl/exiftool /usr/bin/exiftool # fix exiftool path
       - pnpm install --frozen-lockfile
       - pnpm exec playwright install
@@ -70,6 +69,7 @@ steps:
       - pnpm run build:all
       - pnpm run test --coverage
       - cargo test --manifest-path native/markdown/Cargo.toml
+      - cargo test --locked --manifest-path native/pow/Cargo.toml
       - uv run python -m unittest discover -s native/markdown/tests -p 'test_*.py'
       - uv run python -W default -m coverage run manage.py test -v 2
       - uv run coverage xml -i

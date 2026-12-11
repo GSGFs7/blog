@@ -1,0 +1,91 @@
+@import "../../styles/layers.css";
+
+@layer components {
+  .comment-avatar {
+    display: flex;
+    align-items: center;
+    font-size: 0.875rem;
+  }
+
+  .comment-avatar--horizontal {
+    justify-self: start;
+    min-width: 0;
+    max-width: 100%;
+    gap: 0.5rem;
+  }
+
+  .comment-avatar--vertical {
+    flex-direction: column;
+    gap: 0.25rem;
+    text-align: center;
+  }
+
+  .comment-avatar__image {
+    flex-shrink: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .comment-avatar__fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-surface-elevated);
+    color: var(--color-fg-strong);
+    font-weight: 500;
+    user-select: none;
+  }
+
+  :is(.comment-avatar[href], .comment-avatar[data-loading]) .comment-avatar__image {
+    border: 1px solid var(--color-border-subtle);
+    background: var(--color-surface-subtle);
+  }
+
+  .comment-avatar--horizontal .comment-avatar__name {
+    overflow: hidden;
+    color: var(--color-fg-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color var(--duration-fast);
+  }
+
+  .comment-avatar--vertical .comment-avatar__name {
+    width: 100%;
+    overflow: hidden;
+    padding-inline: 0.25rem;
+    color: var(--color-fg-strong);
+    font-family: var(--font-ui);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .comment-avatar[href]:hover .comment-avatar__name {
+    color: var(--color-fg-muted);
+  }
+
+  .comment-avatar:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .comment-avatar[data-loading] .comment-avatar__image {
+      animation: comment-avatar-pulse 1.2s ease-in-out 180ms infinite;
+    }
+
+    @keyframes comment-avatar-pulse {
+      50% {
+        opacity: 0.55;
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .comment-avatar[data-loading] .comment-avatar__image {
+      opacity: 0.75;
+    }
+  }
+}

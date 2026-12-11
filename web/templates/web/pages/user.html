@@ -1,14 +1,60 @@
-{% extends "web/layout/base.html" %}
+{% extends "accounts/base.html" %}
 
-{% block title %}User{% endblock %}
+{% block account_title %}Account{% endblock %}
 
-{% block extra_head %}
-{% endblock %}
+{% block account_content %}
+  <h1 class="text-2xl font-semibold text-white">Account</h1>
 
-{% block seo_head %}
-  <meta name="robots" content="noindex, follow">
-{% endblock %}
+  <section
+    class="mt-8 flex items-center gap-4"
+    aria-labelledby="account-profile-heading"
+    hx-history="false"
+  >
+    {% if guest.avatar_url %}
+      <img
+        src="{{ guest.avatar_url }}"
+        alt="{{ guest.name }}'s avatar"
+        width="64"
+        height="64"
+        decoding="async"
+        class="size-16 rounded-full border border-white/15 object-cover"
+      >
+    {% else %}
+      <div
+        class="flex size-16 items-center justify-center rounded-full border border-white/15 bg-white/5 text-xl font-medium text-gray-200"
+        aria-hidden="true"
+      >
+        {{ guest.name|slice:":1"|upper|default:"?" }}
+      </div>
+    {% endif %}
 
-{% block content %}
-  {% include "web/partials/globals/wip.html" %}
+    <div class="min-w-0">
+      <h2 id="account-profile-heading" class="truncate text-lg font-medium text-white">
+        {{ guest.name|default:"Visitor" }}
+      </h2>
+      {% if guest.email %}
+        <p class="truncate text-sm text-gray-400">{{ guest.email }}</p>
+      {% endif %}
+      <p class="mt-1 text-xs text-gray-400">
+        Signed in with {{ oauth_identity.provider.name }}
+      </p>
+    </div>
+  </section>
+
+  <div class="mt-8 flex items-center gap-5 border-t border-white/10 pt-6">
+    <a href="{% url 'index' %}" class="text-sm text-blue-300 hover:text-blue-200">
+      Back to home
+    </a>
+    <form
+      method="post"
+      action="{% url 'logout' %}"
+      hx-boost="false"
+      data-behavior="logout-form"
+    >
+      {% csrf_token %}
+      <button type="submit" class="cursor-pointer text-sm text-gray-400 hover:text-gray-200">
+        Log out
+      </button>
+    </form>
+  </div>
 {% endblock %}

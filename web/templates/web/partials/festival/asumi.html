@@ -1,4 +1,4 @@
-{% load media_tags static %}
+{% load media_tags static icons %}
 
 <div
   class="flex max-w-5xl h-full min-h-[min(300px,40vh)] w-full flex-col md:translate-y-[10%] md:flex-row lg:translate-y-[20%] xl:translate-y-[30%] mx-auto"
@@ -56,7 +56,7 @@
 
   {# Right #}
   <div class="relative mt-16 md:mt-16 items-center flex h-fit flex-5 flex-col px-8">
-    <div class="relative isolate w-full cursor-pointer" data-click-swap="3">
+    <div class="relative isolate w-full cursor-pointer" data-click-swap="3" data-behavior="click-swap">
       {% render_image "https://img.gsgfs.moe/images/raw/03/d2/03d29e6499436adc1beef3ddf2438c14b9e5e08904f334fed58ae105d3eee029.png" alt="asumi" class_name="motion-safe:[@media(hover:hover)]:transition-transform duration-200 ease-[ease] motion-safe:hover:scale-[1.03] relative z-10 block w-full aspect-square overflow-hidden rounded-lg shadow-lg bg-neutral-100 dark:bg-neutral-800" img_class="block h-full w-full object-cover" loading="eager" sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw" fetch_priority="high" data_click_swap_trigger="true" %}
       <div data-click-swap-from>
         {% render_image "https://img.gsgfs.moe/images/raw/b1/a7/b1a7b8f2e04129c04d34c770429140bbe1e616562351dd8564b9df805a60f7b8.avif" alt="" class_name="pointer-events-none absolute z-20 -bottom-[28%] -left-[43%] block w-[85%] h-auto select-none" img_class="block h-auto w-full" loading="eager" sizes="(max-width: 768px) 90vw, (max-width: 1200px) 45vw, 30vw" %}
@@ -71,11 +71,7 @@
         aria-label="显示/隐藏图片信息"
         class="ml-auto flex h-5 w-5 shrink-0 cursor-pointer list-none items-center justify-center dark:text-[#cccccc] transition-colors hover:dark:text-[#c0c0c0]"
       >
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-full w-full">
-          <path
-            d="M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM11 11V17H13V11H11ZM11 7V9H13V7H11Z"
-          ></path>
-        </svg>
+        {% icon "info" class="h-full w-full" %}
       </summary>
       <p
         class="absolute left-0 right-8 top-0 text-right text-sm leading-6 dark:text-gray-500"

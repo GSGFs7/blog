@@ -7,7 +7,7 @@
     width: 100%;
     height: 420px;
     overflow: hidden;
-    border-radius: 0.5rem;
+    border-radius: var(--radius-card, 0.5rem);
     background: var(--md-code-bg);
   }
 
@@ -23,7 +23,7 @@
     place-items: center;
     padding: 1rem;
     color: var(--md-code-bg);
-    font-family: system-ui, sans-serif;
+    font-family: var(--font-ui, system-ui, sans-serif);
     text-align: center;
     pointer-events: none;
   }

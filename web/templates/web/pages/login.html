@@ -1,4 +1,5 @@
 {% extends "accounts/base.html" %}
+{% load icons %}
 
 {% block account_title %}Login{% endblock %}
 
@@ -16,7 +17,7 @@
       <p class="text-xs text-gray-400">Signed in with {{ oauth_identity.provider.name }}</p>
       <div class="mt-3 flex items-center gap-5">
         <a href="{{ oauth_return_to }}" class="text-sm text-blue-300 hover:text-blue-200">Continue</a>
-        <form method="post" action="{% url 'logout' %}" hx-boost="false">
+        <form method="post" action="{% url 'logout' %}" hx-boost="false" data-behavior="logout-form">
           {% csrf_token %}
           <button type="submit" class="cursor-pointer text-sm text-gray-400 hover:text-gray-200">Log out</button>
         </form>
@@ -42,11 +43,9 @@
       class="relative flex cursor-pointer list-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-blue-400/60"
     >
       <span class="absolute inset-x-0 top-1/2 h-px bg-white/15" aria-hidden="true"></span>
-      <span class="relative inline-flex items-center gap-2 bg-[#1c1b22] px-4 text-lg font-medium text-white">
+      <span class="relative inline-flex items-center gap-2 bg-canvas px-4 text-lg font-medium text-white">
         Admin login
-        <svg class="h-4 w-4 text-gray-400 transition-transform group-open:rotate-180" aria-hidden="true" viewBox="0 0 20 20" fill="currentColor">
-          <path fill-rule="evenodd" d="M5.22 7.72a.75.75 0 0 1 1.06 0L10 11.44l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.78a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"></path>
-        </svg>
+        {% icon "chevron-down" class="h-4 w-4 text-gray-400 transition-transform group-open:rotate-180" %}
       </span>
     </summary>
 
@@ -75,9 +74,7 @@
             aria-label="Continue"
             title="Continue"
           >
-            <svg class="size-4" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path>
-            </svg>
+            {% icon "arrow-right" class="size-4" %}
           </button>
         </div>
         {% if form.password.errors %}

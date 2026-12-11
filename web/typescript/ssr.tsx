@@ -4,10 +4,13 @@ import { NoHydration, renderToString } from "@solidjs/web";
 
 import type { ComponentProps, SsrIslandDefinition } from "@/types";
 
-const definitions = import.meta.glob<SsrIslandDefinition>("./islands/**/*.ssr.ts", {
-  eager: true,
-  import: "default",
-});
+const definitions = import.meta.glob<SsrIslandDefinition>(
+  ["./islands/**/*.ssr.ts", "./features/**/*.ssr.ts"],
+  {
+    eager: true,
+    import: "default",
+  },
+);
 
 export function buildSsrManifest() {
   const islands: Record<string, { props: ComponentProps; html: string }> = Object.create(null);
@@ -24,7 +27,7 @@ export function buildSsrManifest() {
     if (definition.static) {
       staticIslands[name] = renderToString(() => (
         // some component may be handled incorrectly by markdown sanitize.
-        // for this reason, disable hydration for they.
+        // for this reason, disable hydration for them.
         <NoHydration>
           <Component {...props} />
         </NoHydration>

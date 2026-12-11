@@ -29,19 +29,30 @@ x-blog-app: &blog-app
     - blog-network
 
 services:
-  blog-django:
+  blog-deps:
     <<: *blog-app
-    container_name: blog-django
+    container_name: blog-deps
     build:
       context: .
       dockerfile: .config/docker/dev.Dockerfile
+    command: ["uv", "sync", "--frozen", "--no-install-project"]
+
+  blog-django:
+    <<: *blog-app
+    container_name: blog-django
     ports:
       - "8000:8000"
     command:
-      - sh
-      - -c
-      - uv sync --frozen --no-install-project && exec uvicorn blog.asgi:application --host 0.0.0.0 --port 8000 --reload
+      - uvicorn
+      - blog.asgi:application
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
     depends_on:
+      blog-deps:
+        condition: service_completed_successfully
       blog-pgbouncer:
         condition: service_healthy
       blog-redis:
@@ -51,12 +62,16 @@ services:
     <<: *blog-app
     container_name: blog-celery
     command:
-      - sh
-      - -c
-      - until [ -x /opt/venv/bin/celery ]; do sleep 1; done && exec celery -A blog worker -Q celery,images --loglevel=info
+      - celery
+      - -A
+      - blog
+      - worker
+      - -Q
+      - celery,images
+      - --loglevel=info
     depends_on:
-      blog-django:
-        condition: service_started
+      blog-deps:
+        condition: service_completed_successfully
       blog-redis:
         condition: service_started
       blog-pgbouncer:
@@ -66,12 +81,16 @@ services:
     <<: *blog-app
     container_name: blog-celery-beat
     command:
-      - sh
-      - -c
-      - until [ -x /opt/venv/bin/celery ]; do sleep 1; done && exec celery -A blog beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+      - celery
+      - -A
+      - blog
+      - beat
+      - --loglevel=info
+      - --scheduler
+      - django_celery_beat.schedulers:DatabaseScheduler
     depends_on:
-      blog-django:
-        condition: service_started
+      blog-deps:
+        condition: service_completed_successfully
       blog-redis:
         condition: service_started
       blog-pgbouncer:
@@ -84,12 +103,15 @@ services:
     ports:
       - "5555:5555"
     command:
-      - sh
-      - -c
-      - until [ -x /opt/venv/bin/celery ]; do sleep 1; done && exec celery -A blog flower --address=0.0.0.0 --port=5555
+      - celery
+      - -A
+      - blog
+      - flower
+      - --address=0.0.0.0
+      - --port=5555
     depends_on:
-      blog-django:
-        condition: service_started
+      blog-deps:
+        condition: service_completed_successfully
       blog-redis:
         condition: service_started
 

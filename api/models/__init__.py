@@ -1,6 +1,7 @@
 from .anime import Anime
 from .api_client import ApiClient, ApiClientCredential
 from .base import BaseModel
+from .captcha import Captcha
 from .category import Category
 from .comment import Comment
 from .gal import Gal
@@ -22,6 +23,7 @@ __all__ = [
     "Tag",
     # comment
     "Comment",
+    "Captcha",
     # guest
     "Guest",
     # page

@@ -1,18 +1,21 @@
 .site-root {
-  scroll-padding-top: 6rem;
+  --image-placeholder-blur: 24px;
+  --image-error-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='2' x2='22' y1='2' y2='22'/%3E%3Cpath d='M10.41 10.41a2 2 0 1 1-2.83-2.83'/%3E%3Cline x1='13.5' x2='6' y1='13.5' y2='21'/%3E%3Cline x1='18' x2='21' y1='12' y2='15'/%3E%3Cpath d='M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59'/%3E%3Cpath d='M21 15V5a2 2 0 0 0-2-2H9'/%3E%3C/svg%3E");
+
+  scroll-padding-top: var(--layout-header-offset);
 }
 
 .site-body {
   min-height: 100vh;
   scroll-behavior: smooth;
-  background-color: #1c1b22;
-  color: rgb(209 213 219);
+  background-color: var(--color-canvas);
+  color: var(--color-fg);
 }
 
 .site-header {
   position: fixed;
   top: 0;
-  z-index: 50;
+  z-index: var(--z-sticky);
   display: flex;
   width: 100%;
   justify-content: center;
@@ -29,19 +32,60 @@
 
 .site-main {
   width: 100%;
-  max-width: 80rem;
+  max-width: var(--layout-max-width);
   flex-grow: 1;
   margin-inline: auto;
-  padding-top: 6rem;
+  padding-top: var(--layout-header-offset);
 }
 
 .js img.image-placeholder {
   /* cut off the overflow blur */
   clip-path: inset(0);
-  filter: blur(16px);
+  filter: blur(var(--image-placeholder-blur));
+}
+
+.js img[data-image-error] {
+  position: relative;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  overflow: hidden;
+  color: transparent;
+  background: var(--image-error-icon) center / 24px 24px no-repeat;
+}
+
+.js img[data-image-error]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: inherit;
+  background: var(--color-canvas) var(--image-error-icon) center / 24px 24px no-repeat;
+}
+
+.js .markdown-body img[data-image-error]:not(:where([data-solid-island] *))::after {
+  background-color: var(--color-surface);
+}
+
+.js img[data-image-error][width][height] {
+  background-color: var(--color-surface-subtle);
+}
+
+.js img[data-image-error][width][height]::after {
+  border: 1px solid var(--color-border-subtle);
+  background-color: var(--color-surface-subtle);
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .js img.image-placeholder[data-image-placeholder-visible] {
+    animation: image-placeholder-pulse 1.4s ease-in-out 400ms infinite;
+  }
+
+  @keyframes image-placeholder-pulse {
+    50% {
+      opacity: 0.84;
+    }
+  }
+
   .site-main {
     transition: opacity 100ms ease-in-out;
   }

@@ -1,7 +1,7 @@
 import { render } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 
-import type { IslandElement } from "@/core/bootstrap";
+import type { IslandElement } from "@/core/islands";
 
 import { formatTime } from "./format";
 import { player } from "./player";

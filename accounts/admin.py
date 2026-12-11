@@ -9,6 +9,7 @@ from django.shortcuts import redirect
 from django.urls import path, reverse
 
 from accounts import admin_views
+from api.admin_captcha import captcha_view
 
 
 class TwoFactorAdminSite(AdminSite):
@@ -44,6 +45,11 @@ class TwoFactorAdminSite(AdminSite):
                 "account/security/authenticator/replace/qrcode/",
                 self.admin_view(admin_views.replace_authenticator_qr_view),
                 name="account_replace_authenticator_qr",
+            ),
+            path(
+                "captcha/",
+                self.admin_view(captcha_view),
+                name="captcha",
             ),
         ] + super().get_urls()
 

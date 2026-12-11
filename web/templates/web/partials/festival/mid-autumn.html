@@ -1,4 +1,4 @@
-{% load media_tags static %}
+{% load media_tags static icons %}
 
 <div
   class="flex max-w-5xl h-full min-h-[min(300px,40vh)] w-full flex-col md:translate-y-[10%] md:flex-row lg:translate-y-[20%] xl:translate-y-[30%] mx-auto"
@@ -57,7 +57,7 @@
   {# Right #}
   <div class="mt-28 pb-8 md:mt-16 relative items-center flex h-fit flex-5 flex-col px-8">
     <div class="relative isolate w-full">
-      <span class="pointer-events-none absolute z-0 -top-[24%] -right-[6%] lg:-right-[16%] w-[55%] aspect-square shadow-[0_0_2rem_rgb(169_201_255_/_25%)]" aria-hidden="true">
+      <span class="pointer-events-none absolute z-0 top-[-24%] right-[-6%] lg:right-[-16%] w-[55%] aspect-square shadow-[0_0_2rem_rgb(169_201_255/25%)]" aria-hidden="true">
         <span class="absolute inset-0 overflow-hidden">
           {% render_image "https://img.gsgfs.moe/images/raw/3e/8e/3e8e335ad2d0d517df949d61a113d4d0b726e551cb5605505fb48fc857327932.png" alt="" class_name="absolute -top-[150%] -left-[150%] w-[400%] h-[400%] max-w-none [image-rendering:pixelated] select-none" img_class="block h-full w-full" sizes="100vw" %}
         </span>
@@ -71,11 +71,7 @@
         aria-label="显示/隐藏图片信息"
         class="ml-auto flex h-5 w-5 shrink-0 cursor-pointer list-none items-center justify-center dark:text-[#cccccc] transition-colors hover:dark:text-[#c0c0c0]"
       >
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-full w-full">
-          <path
-            d="M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM11 11V17H13V11H11ZM11 7V9H13V7H11Z"
-          ></path>
-        </svg>
+        {% icon "info" class="h-full w-full" %}
       </summary>
       <p
         class="absolute left-0 right-8 top-0 text-right text-sm leading-6 dark:text-gray-500"

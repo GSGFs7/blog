@@ -1,9 +1,13 @@
+from urllib.parse import urlencode
+
 from django.core.paginator import AsyncPaginator
 from django.http import HttpRequest, HttpResponse, HttpResponsePermanentRedirect
 from django.http.response import Http404
 from django.shortcuts import aget_object_or_404, redirect, render
 from django.template.response import TemplateResponse
 from django.templatetags.static import static
+from django.urls import reverse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_safe
 
 from api.models import Post
@@ -221,9 +225,23 @@ def privacy(request: HttpRequest) -> HttpResponse:
     )
 
 
+@never_cache
 @require_GET
 def user(request: HttpRequest) -> HttpResponse:
-    response = render(request, "web/pages/user.html")
+    identity = request.oauth_identity
+    if not identity:
+        # needs login
+        params = urlencode({"return_to": reverse("user")})
+        return private_page_response(redirect(f"{reverse('login')}?{params}"))
+
+    response = render(
+        request,
+        "web/pages/user.html",
+        {
+            "oauth_identity": identity,
+            "guest": identity.guest,
+        },
+    )
     return private_page_response(response)
 
 

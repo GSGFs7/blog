@@ -1,10 +1,11 @@
 """Comment schemas."""
 
 import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from ninja.schema import Schema
+from pydantic import Field
 
 from .base import PaginationSchema
 
@@ -55,3 +56,23 @@ class NewCommentSchema(Schema):
     content: str
     post_id: int
     metadata: Optional[NewCommentMetadataSchema]
+
+
+class CommentChallengeRequest(Schema):
+    post_id: int = Field(strict=True, gt=0, lt=2**63)
+
+
+class CommentChallengeResponse(Schema):
+    token: str
+    difficulty: int
+    expires_at: int
+
+
+class CommentCaptchaResponse(Schema):
+    mode: Literal["none", "pow", "turnstile"]
+
+
+class BrowserCommentRequest(CommentChallengeRequest):
+    content: str = Field(min_length=1, max_length=10000)
+    token: str | None = Field(default=None, min_length=1, max_length=2048)
+    nonce: int | None = Field(default=None, strict=True, ge=0, lt=2**32)

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -8,6 +9,26 @@ import { playwright } from "@vitest/browser-playwright";
 import Sonda from "sonda/vite";
 import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+
+const powCrate = resolve(import.meta.dirname, "native/pow");
+const powTarget = resolve(powCrate, "target");
+const powWasm = resolve(powTarget, "wasm32-unknown-unknown/release/pow.wasm");
+
+function buildCommentPow() {
+  execFileSync(
+    "cargo",
+    [
+      "build",
+      "--locked",
+      "--release",
+      "--target",
+      "wasm32-unknown-unknown",
+      "--target-dir",
+      powTarget,
+    ],
+    { cwd: powCrate, stdio: "inherit", env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: "" } },
+  );
+}
 
 // reload entre page when django template has updated
 const djangoTemplateReload = (): Plugin => ({
@@ -68,10 +89,22 @@ const cssSource = (): Plugin => ({
   },
 });
 
-export function islandLoaders(): Plugin {
-  const suffix = ".island.tsx";
-  const loaderUrl = /^\/@islands\/([A-Za-z][A-Za-z0-9]*)\.js$/;
-  const virtualPrefix = "\0island-loader:";
+interface ModuleLoaderOptions {
+  pluginName: string;
+  patterns: readonly string[];
+  suffix: string;
+  devPrefix: string;
+  namePattern: string;
+  virtualPrefix: string;
+  chunkPrefix: string;
+}
+
+function createModuleLoaders(options: ModuleLoaderOptions): Plugin {
+  const { pluginName, patterns, suffix, devPrefix, namePattern, virtualPrefix, chunkPrefix } =
+    options;
+  const validName = new RegExp(`^${namePattern}$`);
+  const escapedPrefix = devPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const loaderUrl = new RegExp(`^${escapedPrefix}(${namePattern})\\.js$`);
 
   let root: string;
   let isServe = false;
@@ -79,10 +112,11 @@ export function islandLoaders(): Plugin {
 
   const scanSources = () => {
     const discovered = new Map<string, string>();
-    for (const file of globSync(`web/typescript/islands/**/*${suffix}`, { cwd: root }).sort()) {
+    const files = patterns.flatMap((pattern) => globSync(pattern, { cwd: root })).sort();
+    for (const file of files) {
       const name = basename(file, suffix);
-      if (!loaderUrl.test(`/@islands/${name}.js`) || discovered.has(name)) {
-        throw new Error(`Invalid or duplicate island name: ${file}`);
+      if (!validName.test(name) || discovered.has(name)) {
+        throw new Error(`Invalid or duplicate ${chunkPrefix} name: ${file}`);
       }
       discovered.set(name, file);
     }
@@ -90,7 +124,7 @@ export function islandLoaders(): Plugin {
   };
 
   return {
-    name: "island-loaders",
+    name: pluginName,
     configResolved(config) {
       root = config.root;
       isServe = config.command === "serve";
@@ -106,7 +140,7 @@ export function islandLoaders(): Plugin {
         this.emitFile({
           type: "chunk",
           id: virtualPrefix + name,
-          name: `island-${name}`,
+          name: `${chunkPrefix}-${name}`,
           preserveSignature: "strict",
         });
       }
@@ -136,6 +170,30 @@ export function islandLoaders(): Plugin {
   };
 }
 
+export function islandLoaders(): Plugin {
+  return createModuleLoaders({
+    pluginName: "island-loaders",
+    patterns: ["web/typescript/islands/**/*.island.tsx", "web/typescript/features/**/*.island.tsx"],
+    suffix: ".island.tsx",
+    devPrefix: "/@islands/",
+    namePattern: "[A-Za-z][A-Za-z0-9]*",
+    virtualPrefix: "\0island-loader:",
+    chunkPrefix: "island",
+  });
+}
+
+export function behaviorLoaders(): Plugin {
+  return createModuleLoaders({
+    pluginName: "behavior-loaders",
+    patterns: ["web/typescript/features/**/*.behavior.ts"],
+    suffix: ".behavior.ts",
+    devPrefix: "/@behaviors/",
+    namePattern: "[a-z][a-z0-9-]*",
+    virtualPrefix: "\0behavior-loader:",
+    chunkPrefix: "behavior",
+  });
+}
+
 function getPort(value: string | undefined, defaultPort: number): number {
   const port = value ? Number(value) : defaultPort;
 
@@ -146,29 +204,30 @@ function getPort(value: string | undefined, defaultPort: number): number {
   return port;
 }
 
-export default defineConfig(({ command, isSsrBuild, mode }) => {
+export default defineConfig(({ command, isPreview, isSsrBuild, mode }) => {
   const vitePort = getPort(loadEnv(mode, process.cwd(), "").VITE_PORT, 5173);
-  let rolldownInputs: Record<string, string>;
-  if (isSsrBuild) {
-    rolldownInputs = {
-      ssr: "web/typescript/ssr.tsx",
-    };
-  } else {
-    rolldownInputs = {
-      index: "web/typescript/index.tsx",
-      loadTheme: "web/typescript/core/theme.ts",
-      globalCss: "web/typescript/styles/globals.css",
-      fontCss: "web/typescript/styles/font.css",
-      markdownCss: "web/typescript/styles/markdown.css",
-      // admin
-      admin: "web/typescript/admin/index.ts",
-    };
+  if (!isSsrBuild && !isPreview) {
+    buildCommentPow();
   }
+  const rolldownInputs: Record<string, string> = isSsrBuild
+    ? {
+        ssr: "web/typescript/ssr.tsx",
+      }
+    : {
+        index: "web/typescript/index.tsx",
+        loadTheme: "web/typescript/core/theme.ts",
+        globalCss: "web/typescript/styles/globals.css",
+        fontCss: "web/typescript/styles/font.css",
+        markdownCss: "web/typescript/styles/markdown.css",
+        // admin
+        admin: "web/typescript/admin/index.ts",
+      };
 
   return {
     base: command === "build" ? "./" : "/",
     plugins: [
       !isSsrBuild && islandLoaders(),
+      !isSsrBuild && behaviorLoaders(),
       !isSsrBuild && tailwindcss(),
       solidPlugin({
         ssr: true,
@@ -186,13 +245,17 @@ export default defineConfig(({ command, isSsrBuild, mode }) => {
         }),
     ],
     resolve: {
-      alias: { "@": resolve(import.meta.dirname, "web/typescript") },
+      alias: {
+        "@": resolve(import.meta.dirname, "web/typescript"),
+        "virtual:comment-pow": `${powWasm}?url`,
+      },
       ...(mode === "test" ? { conditions: ["solid", "browser"] } : {}),
     },
     optimizeDeps: {
       // runtime-imported by the music islands, pre-bundle to avoid a dev reload on first use
       include: ["@tokenizer/http", "music-metadata"],
     },
+    worker: { format: "es" },
     build: {
       outDir: isSsrBuild ? "web/static/ssr" : "web/static/dist",
       assetsDir: "",
@@ -240,7 +303,7 @@ export default defineConfig(({ command, isSsrBuild, mode }) => {
     server: {
       port: vitePort,
       strictPort: true,
-      origin: `http://localhost:${vitePort}`,
+      origin: mode === "test" ? undefined : `http://localhost:${vitePort}`,
       headers: {
         "Cross-Origin-Resource-Policy": "cross-origin",
       },
