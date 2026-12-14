@@ -99,7 +99,12 @@ When designing or editing the comment section, read the [comment composer refere
 
 ## Styling Ownership
 
-Follow [web/AGENTS.md](../../../web/AGENTS.md): use Tailwind utilities for page composition and simple templates; use `@layer components` BEM stylesheets for standalone components and islands; keep `markdown.css` descendant selectors guarded against `[data-solid-island] *`.
+- **Tailwind vs component CSS**: Use Tailwind for page composition, inter-component spacing, and simple templates or Solid components; use component CSS for an independent component's internal layout, appearance, responsive rules, and states, regardless of Django versus Solid.
+- **BEM & single ownership**: Name new component classes with BEM (`block`, `block__element`, `block--variant`) and preserve existing names until restructuring. Each property has one primary owner: pages position components and must not reach into their internals; expose variants through modifiers or props instead of utility overrides.
+- **Component reuse over `@apply`**: Reuse templates or Solid components before extracting repeated utility strings into classes, and do not wrap all Tailwind in `@apply`.
+- **CSS layers**: Component stylesheets import `styles/layers.css` (relative to the file) and put rules in `@layer components`, or use `@import ... layer(components)` when global-only. Order is `theme, base, components, utilities`, with `base` reserved for element defaults. Lazy imports use the same layers; keep vendor styles separate.
+- **Markdown prose isolation**: Markdown owns prose typography, not island internals. Guard descendant selectors against `[data-solid-island] *` via `:not(:where([data-solid-island] *))` before pseudo-elements while preserving specificity (`styles/markdown.test.ts` enforces this); island wrappers may only take document-flow spacing, and islands set their own UI typography. Keep music and `ModelViewer` styles in the initial Markdown bundle so placeholders reserve space before JavaScript loads.
+- **State hooks & runtime values**: Use `aria-*` or `data-state` for interaction state, scope legacy `is-*` selectors to their component, and keep behavior hooks in `data-*` attributes. Use inline styles or custom properties for runtime values, CSS variables or `@theme` for shared design values, and avoid `!important` for ownership conflicts.
 
 ## Django Admin
 
