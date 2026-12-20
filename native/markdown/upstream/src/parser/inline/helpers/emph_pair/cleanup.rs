@@ -21,15 +21,16 @@ impl CoreRule for EmphasisCleanup {
 
         #[cfg(debug_assertions)]
         {
-            for event in document.events(document.root()) {
-                if let crate::document::StructuralEvent::Enter(node) = event {
-                    debug_assert!(
-                        !needs_cleanup(document, node.id()),
-                        "dirty-parent tracking missed node {:?} ({})",
-                        node.id(),
-                        node.name()
-                    );
-                }
+            for node in document
+                .subtree(document.root())
+                .filter(|node| !node.children().is_empty())
+            {
+                debug_assert!(
+                    !needs_cleanup(document, node.id()),
+                    "dirty-parent tracking missed node {:?} ({})",
+                    node.id(),
+                    node.name(),
+                );
             }
         }
     }
@@ -82,10 +83,11 @@ pub(crate) fn fragments_join_children(document: &mut Document, nodes: &mut Vec<N
 pub(super) fn merge_text_into(document: &mut Document, target: NodeId, source: NodeId) {
     #[cfg(feature = "sourcemap")]
     let added_map = document.node(source).srcmap();
-    let content = std::mem::take(document.materialize_text(source).unwrap());
+    let content = std::mem::take(document.value_mut::<Text>(source).unwrap().content_mut());
     document
-        .materialize_text(target)
+        .value_mut::<Text>(target)
         .unwrap()
+        .content_mut()
         .push_str(&content);
     #[cfg(feature = "sourcemap")]
     extend_text_srcmap(document, target, added_map);

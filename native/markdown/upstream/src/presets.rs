@@ -24,6 +24,7 @@ pub trait PresetConfig {
 
 /// Built-in presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Preset {
     /// markdown-it.js `default`: CommonMark plus tables and strikethrough.
     /// Raw HTML, linkify, typographer off; `max_nesting` 100.
@@ -148,7 +149,7 @@ mod tests {
     fn closures_can_consume_captured_preset_data() {
         let options = RenderOptions::new()
             .with_breaks(true)
-            .with_lang_prefix("language-".to_owned());
+            .with_lang_prefix("language-");
 
         let md = MarkdownIt::with_preset(move |md: &mut MarkdownIt| {
             cmark::add(md);

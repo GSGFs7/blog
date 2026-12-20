@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::parser::inline::InlineState;
-use crate::parser::inline::state::ScanLimitCache;
+use crate::parser::inline::state::{LinkContext, ScanLimitCache};
 
 /// Backslash escape policy for [`PairOptions::escape`].
 ///
@@ -18,6 +18,7 @@ use crate::parser::inline::state::ScanLimitCache;
 /// opening a nested span or closing the current span. Backslashes are preserved
 /// verbatim in the matched body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EscapePolicy {
     /// Backslashes are literal and never escape markers.
     #[default]
@@ -34,6 +35,7 @@ pub enum EscapePolicy {
 /// Controls whether matching openers inside the body must be balanced before a
 /// closer ends the span.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NestingPolicy {
     /// The first unescaped closer ends the span without balancing openers.
     #[default]
@@ -240,14 +242,15 @@ pub(crate) struct PairScanCache {
     failed_suffixes: HashMap<String, HashSet<FailedSuffix>>,
 }
 
-/// A non-nesting probe at a token boundary with no pending text or odd
-/// backslash. The suffix only used rules that can be replayed from here.
+/// A non-nesting probe at a token boundary strictly past the start of the pair
+/// body, with no pending text or odd backslash.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 struct FailedSuffix {
     position: usize,
     end: usize,
     depth: u32,
-    link_level: i32,
+    links: LinkContext,
+    special_scan_disabled: bool,
     escaping: bool,
     newline_forbidden: bool,
 }
@@ -261,22 +264,29 @@ impl PairScanCache {
         if let Some(positions) = self.closers.get(close) {
             return Rc::clone(positions);
         }
+
+        let source_bytes = source.as_bytes();
+        let close_bytes = close.as_bytes();
         let mut positions = Vec::new();
-        let mut start = 0;
-        while let Some(offset) = source[start..].find(close) {
-            let pos = start + offset;
-            positions.push(pos);
-            // Include overlapping occurrences, also for UTF-8 markers.
-            start = pos + close.chars().next().unwrap().len_utf8();
+        if close_bytes.len() == 1 {
+            positions.extend(memchr::memchr_iter(close_bytes[0], source_bytes));
+        } else if let Some(&first) = close_bytes.first() {
+            let step = close.chars().next().unwrap().len_utf8();
+            let mut start = 0;
+            while let Some(offset) = memchr::memchr(first, &source_bytes[start..]) {
+                let pos = start + offset;
+                if source_bytes[pos..].starts_with(close_bytes) {
+                    positions.push(pos);
+                    // Include overlapping occurrences, also for UTF-8 markers.
+                    start = pos + step;
+                } else {
+                    start = pos + 1;
+                }
+            }
         }
         let positions: Rc<[usize]> = positions.into();
-        self.line_breaks.get_or_insert_with(|| {
-            source
-                .bytes()
-                .enumerate()
-                .filter_map(|(pos, byte)| matches!(byte, b'\r' | b'\n').then_some(pos))
-                .collect()
-        });
+        self.line_breaks
+            .get_or_insert_with(|| memchr::memchr2_iter(b'\r', b'\n', source_bytes).collect());
         self.closers.insert(close.to_owned(), positions.clone());
         positions
     }
@@ -290,9 +300,6 @@ impl PairScanCache {
     }
 }
 
-const STACK_RED_ZONE: usize = 64 * 1024;
-const STACK_GROW_SIZE: usize = 1024 * 1024;
-
 /// Scan a container pair against the active inline rules without moving the
 /// parent cursor. `offset` and the result are relative to the remaining source.
 /// Nested container rules are suppressed; nesting follows `PairOptions`. Results
@@ -302,31 +309,7 @@ pub(crate) fn scan_inline(
     offset: usize,
     options: &PairOptions<'_>,
 ) -> Option<PairMatch> {
-    if !stacker::remaining_stack().is_some_and(|bytes| bytes >= STACK_RED_ZONE) {
-        return scan_inline_on_new_stack(parent, offset, options);
-    }
-    scan_inline_body(parent, offset, options)
-}
-
-#[cold]
-#[inline(never)]
-fn scan_inline_on_new_stack(
-    parent: &mut InlineState<'_>,
-    offset: usize,
-    options: &PairOptions<'_>,
-) -> Option<PairMatch> {
-    stacker::grow(STACK_GROW_SIZE, || {
-        scan_inline_body(parent, offset, options)
-    })
-}
-
-#[inline(always)]
-fn scan_inline_body(
-    parent: &mut InlineState<'_>,
-    offset: usize,
-    options: &PairOptions<'_>,
-) -> Option<PairMatch> {
-    PairScan::new(parent, offset, options)?.run()
+    crate::common::stack::maybe_grow!(PairScan::new(parent, offset, options)?.run())
 }
 
 struct PairScan<'a, 'o> {
@@ -384,7 +367,7 @@ impl<'a, 'o> PairScan<'a, 'o> {
         let child = parent.child_session_at(
             offset + options.open.len()..end,
             parent.depth.saturating_add(1),
-            parent.link_level,
+            parent.links,
         )?;
         let body_source = child.source;
         let mut session = child.state;
@@ -392,7 +375,7 @@ impl<'a, 'o> PairScan<'a, 'o> {
         session.suppress_containers_for_probe();
         // Probe sessions recognize all bracket constructs so they can skip
         // their spans; the parent's link-label scan only owns its own window.
-        session.suppress_bracket_links = false;
+        session.suppression.bracket_links = false;
         Some(Self {
             session,
             body_source,
@@ -482,7 +465,7 @@ impl<'a, 'o> PairScan<'a, 'o> {
 
             let before = self.session.pos;
             let body_offset = before - self.origin - self.options.open.len();
-            let (_, reusable) = self.session.probe_token_until(|text| {
+            self.session.probe_token_until(|text| {
                 text.char_indices()
                     .skip(1)
                     .find(|&(pos, ch)| {
@@ -496,11 +479,6 @@ impl<'a, 'o> PairScan<'a, 'o> {
                     })
                     .map_or(text.len(), |(pos, _)| pos)
             })?;
-            if !reusable {
-                // The rule may have depended on state from before the
-                // checkpoint, even when it declined to match.
-                self.failure_checkpoints.clear();
-            }
             // Without an escape rule, PairOptions still handles marker escaping.
             self.odd_backslashes = self.escaping && ch == '\\' && self.session.pos == before + 1;
             // Opaque constructs may span lines, but the pair still forbids them.
@@ -517,10 +495,12 @@ impl<'a, 'o> PairScan<'a, 'o> {
 
     fn check_failed_suffix(&mut self) -> bool {
         // The first long failure builds the raw index. Only collect
-        // checkpoints once that index has proved insufficient.
+        // checkpoints once that index has proved insufficient, and only past
+        // the start of the pair body so `prev_char()` matches earlier openers.
         if self.nesting
             || self.closers.is_none()
             || self.odd_backslashes
+            || self.session.pos == self.session.pos_min
             || !self.session.trailing_text().is_empty()
         {
             return false;
@@ -530,7 +510,8 @@ impl<'a, 'o> PairScan<'a, 'o> {
             position: self.session.pos,
             end: self.session.pos_max,
             depth: self.session.depth,
-            link_level: self.session.link_level,
+            links: self.session.links,
+            special_scan_disabled: self.session.special_scan_disabled(),
             escaping: self.escaping,
             newline_forbidden: self.newline_forbidden,
         };

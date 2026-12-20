@@ -10,8 +10,6 @@
 //! These rules run after most inline rules, so `` *foo`bar*baz` `` parses as
 //! `*foo<code>bar*baz</code>`.
 
-use std::sync::Arc;
-
 use crate::MarkdownIt;
 use crate::document::{Document, NodeId};
 use crate::parser::inline::InlineParserRule;
@@ -25,7 +23,7 @@ mod stack;
 mod tests;
 
 pub(crate) use self::cleanup::{EmphasisCleanup, fragments_join_children};
-pub(crate) use self::config::PairRegistration;
+pub(crate) use self::config::{NodeFactory, PairRegistration};
 use self::config::{PairConfig, PairFactory};
 #[cfg(test)]
 pub(crate) use self::scan::EmphPairScanner;
@@ -47,9 +45,9 @@ pub(crate) fn add_with<const MARKER: char, const LENGTH: u8, const CAN_SPLIT_WOR
 /// cannot replace an already registered length.
 pub(crate) fn add_with_factory<const MARKER: char, const LENGTH: u8, const CAN_SPLIT_WORD: bool>(
     md: &mut MarkdownIt,
-    factory: impl Fn(&mut Document) -> NodeId + Send + Sync + 'static,
+    factory: NodeFactory,
 ) {
-    register::<MARKER, LENGTH, CAN_SPLIT_WORD>(md, PairFactory::Captured(Arc::new(factory)));
+    register::<MARKER, LENGTH, CAN_SPLIT_WORD>(md, PairFactory::Captured(factory));
 }
 
 pub(crate) fn registration<const MARKER: char>(md: &MarkdownIt) -> PairRegistration {
@@ -95,7 +93,7 @@ fn register<const MARKER: char, const LENGTH: u8, const CAN_SPLIT_WORD: bool>(
     if needs_scanner {
         let builder = md
             .inline
-            .add_pair_probe_reusable_rule::<EmphPairScanner<MARKER, CAN_SPLIT_WORD>>();
+            .add_rule::<EmphPairScanner<MARKER, CAN_SPLIT_WORD>>();
         if MARKER == '*' || MARKER == '_' {
             builder.alias_named("emphasis");
         } else if MARKER == '~' {

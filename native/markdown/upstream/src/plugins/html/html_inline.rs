@@ -1,9 +1,12 @@
 //! HTML inline syntax from CommonMark
 //!
 //! <https://spec.commonmark.org/0.30/#raw-html>
+use smallstr::SmallStr;
+
 use super::anchor_delta;
 use super::utils::regexps::HTML_OPEN_CLOSE_TAG_RE;
 use crate::MarkdownIt;
+use crate::common::utils::is_ascii_js_whitespace;
 use crate::document::Node;
 use crate::parser::inline::{InlineRule, InlineState};
 use crate::render::{NodeRenderer, RenderContext};
@@ -52,25 +55,32 @@ fn special_html_scan_hook(state: &InlineState<'_>, start: usize, end: usize) -> 
 
 #[derive(Debug)]
 pub struct HtmlInline {
-    content: String,
+    content: SmallStr,
 }
 
 impl HtmlInline {
     /// Create a raw inline HTML payload.
     pub fn new(content: impl Into<String>) -> Self {
         Self {
-            content: content.into(),
+            content: SmallStr::from_string(content.into()),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_str(content: &str) -> Self {
+        Self {
+            content: SmallStr::from_str_slice(content),
         }
     }
 
     /// Borrow the raw inline HTML.
     pub fn as_str(&self) -> &str {
-        &self.content
+        self.content.as_str()
     }
 
     /// Replace the raw inline HTML.
     pub fn set_content(&mut self, content: impl Into<String>) {
-        self.content = content.into();
+        self.content = SmallStr::from_string(content.into());
     }
 }
 
@@ -97,34 +107,25 @@ impl InlineRule for HtmlInlineScanner {
 
     fn check(state: &mut InlineState<'_>) -> Option<usize> {
         let matched = scan_html_inline(state)?;
-        state.link_level = state
-            .link_level
-            .checked_add(matched.link_level_delta)
-            .expect("check link level overflow");
-        update_html_link_depth(state, matched.html_link_delta);
+        state
+            .links
+            .apply_html_anchor(matched.link_level_delta, matched.html_link_delta);
         Some(matched.consumed)
     }
 
     fn run(state: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
         let matched = scan_html_inline(state)?;
 
-        state.link_level += matched.link_level_delta;
-        update_html_link_depth(state, matched.html_link_delta);
+        state
+            .links
+            .apply_html_anchor(matched.link_level_delta, matched.html_link_delta);
 
         let (source, document) = state.remaining_and_document();
 
         Some((
-            Some(document.create_node(HtmlInline::new(source[..matched.consumed].to_owned()))),
+            Some(document.create_node(HtmlInline::from_str(&source[..matched.consumed]))),
             matched.consumed,
         ))
-    }
-}
-
-fn update_html_link_depth(state: &mut InlineState<'_>, delta: i32) {
-    if delta > 0 {
-        state.html_link_depth = state.html_link_depth.saturating_add(delta as u32);
-    } else if delta < 0 {
-        state.html_link_depth = state.html_link_depth.saturating_sub(delta.unsigned_abs());
     }
 }
 
@@ -147,10 +148,13 @@ fn scan_html_inline(state: &mut InlineState<'_>) -> Option<HtmlInlineMatch> {
     let end = if second == b'!' || second == b'?' {
         scan_special(state, pos)?
     } else if second == b'/' || second.is_ascii_alphabetic() {
-        let capture = HTML_OPEN_CLOSE_TAG_RE
-            .find(&state.src[pos..pos_max])?
-            .as_str();
-        pos + capture.len()
+        let rest = &state.src[pos..pos_max];
+        let len = match scan_open_close_tag_ascii(rest) {
+            TagScan::Matched(len) => len,
+            TagScan::NoMatch => return None,
+            TagScan::Fallback => HTML_OPEN_CLOSE_TAG_RE.find(rest)?.len(),
+        };
+        pos + len
     } else {
         return None;
     };
@@ -171,6 +175,94 @@ fn scan_html_inline(state: &mut InlineState<'_>) -> Option<HtmlInlineMatch> {
         link_level_delta,
         html_link_delta,
     })
+}
+
+pub(super) enum TagScan {
+    Matched(usize),
+    NoMatch,
+    Fallback,
+}
+
+#[inline]
+fn is_unquoted_attr_ascii(b: u8) -> bool {
+    b > 0x20 && b < 0x80 && !matches!(b, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')
+}
+
+/// Fast ASCII scanner matching `HTML_OPEN_CLOSE_TAG_RE`.
+///
+/// Falls back to the regex if any non-ASCII byte is encountered outside quoted
+/// attribute values, preserving exact JavaScript Unicode whitespace semantics
+/// (including backtracking between unquoted values and Unicode whitespace).
+pub(super) fn scan_open_close_tag_ascii(rest: &str) -> TagScan {
+    let bytes = rest.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'<' {
+        return TagScan::NoMatch;
+    }
+
+    let closing = bytes[1] == b'/';
+    let start = if closing { 2 } else { 1 };
+    if !bytes[start].is_ascii_alphabetic() {
+        return TagScan::NoMatch;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+        i += 1;
+    }
+
+    let mut had_ws = skip_ascii_whitespace(bytes, &mut i);
+    loop {
+        match bytes.get(i) {
+            Some(b'>') => return TagScan::Matched(i + 1),
+            Some(b'/') if !closing && bytes.get(i + 1) == Some(&b'>') => {
+                return TagScan::Matched(i + 2);
+            }
+            Some(&b) if b >= 0x80 => return TagScan::Fallback,
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b':') if !closing && had_ws => {}
+            _ => return TagScan::NoMatch,
+        }
+
+        // Attribute name: `[a-zA-Z_:][a-zA-Z0-9:._-]*`
+        i += 1;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b':' | b'.' | b'_' | b'-'))
+        {
+            i += 1;
+        }
+
+        // For a boolean attribute the whitespace separates the next attribute.
+        had_ws = skip_ascii_whitespace(bytes, &mut i);
+        if bytes.get(i) != Some(&b'=') {
+            continue;
+        }
+        i += 1;
+        skip_ascii_whitespace(bytes, &mut i);
+        match bytes.get(i) {
+            Some(&quote @ (b'\'' | b'"')) => {
+                let Some(offset) = memchr::memchr(quote, &bytes[i + 1..]) else {
+                    return TagScan::NoMatch;
+                };
+                i += offset + 2;
+            }
+            Some(&b) if is_unquoted_attr_ascii(b) => {
+                i += 1;
+                while i < bytes.len() && is_unquoted_attr_ascii(bytes[i]) {
+                    i += 1;
+                }
+            }
+            Some(&b) if b >= 0x80 => return TagScan::Fallback,
+            _ => return TagScan::NoMatch,
+        }
+        had_ws = skip_ascii_whitespace(bytes, &mut i);
+    }
+}
+
+#[inline]
+fn skip_ascii_whitespace(bytes: &[u8], pos: &mut usize) -> bool {
+    let start = *pos;
+    while *pos < bytes.len() && is_ascii_js_whitespace(bytes[*pos]) {
+        *pos += 1;
+    }
+    *pos != start
 }
 
 /// Scan comments, CDATA sections, processing instructions, and declarations.
@@ -206,7 +298,8 @@ fn scan_special(state: &mut InlineState<'_>, pos: usize) -> Option<usize> {
         return None;
     }
 
-    let Some(offset) = src[start..pos_max].find(terminator) else {
+    let Some(offset) = memchr::memmem::find(&src.as_bytes()[start..pos_max], terminator.as_bytes())
+    else {
         state.disable_special_scan();
         return None;
     };
@@ -306,5 +399,71 @@ mod tests {
     #[test]
     fn short_comments_bypass_disabled_special_html() {
         assert_eq!(render("a <?x <!--> y"), "<p>a &lt;?x <!--> y</p>\n",);
+    }
+
+    #[test]
+    fn ascii_tag_scanner_matches_open_close_tag_regex() {
+        use super::{HTML_OPEN_CLOSE_TAG_RE, TagScan, scan_open_close_tag_ascii};
+
+        let cases = [
+            "<a>",
+            "<a/>",
+            "<a />",
+            "<a-1>",
+            "<A1-b>",
+            "<1a>",
+            "<a_b>",
+            "</a>",
+            "</a >",
+            "</a\t\n>",
+            "</a/>",
+            "</a x>",
+            "</a\u{00a0}>",
+            "</a\u{feff}>",
+            "</a\u{0085}>",
+            "<span class=\"x\" id='y' data-a:b.c_1=val disabled>",
+            "<span class = \"a b\"  id = 'c'  foo = bar/baz />",
+            "<a title=\"你好世界\" data='🚀'>",
+            "<input disabled checked  readonly >",
+            "<input disabled checked = 'x' readonly/>",
+            "<a foo=bar/>",
+            "<a foo=/>",
+            "<a foo=\"bar\"baz>",
+            "<a foo='unclosed>",
+            "<a foo=\"unclosed>",
+            "<a foo=>",
+            "<a foo= >",
+            "<a foo=bar`baz>",
+            "<a foo=bar<baz>",
+            "<a foo=bar=baz>",
+            "<a foo=bar\x1f>",
+            "<a foo=bar\x7f>",
+            "<a\u{00a0}href=\"x\">",
+            "<a\u{0085}href=\"x\">",
+            "<a foo=bar\u{00a0}baz=\"1\">",
+            "<a foo=\u{00a0}bar>",
+            "<a foo\u{00a0}=\u{00a0}\"1\">",
+            "<a foo=你好>",
+            "<a foo=bar> trailing >",
+            "<br>next",
+            "<!-- comment -->",
+            "<!DOCTYPE html>",
+            "<?pi?>",
+            "<",
+            "<>",
+            "</>",
+            "<a",
+            "</a",
+        ];
+
+        for case in cases {
+            let expected = HTML_OPEN_CLOSE_TAG_RE.find(case).map(|m| m.len());
+            let actual = match scan_open_close_tag_ascii(case) {
+                TagScan::Matched(len) => Some(len),
+                TagScan::NoMatch => None,
+                TagScan::Fallback => HTML_OPEN_CLOSE_TAG_RE.find(case).map(|m| m.len()),
+            };
+            assert_eq!(actual, expected, "mismatch for {case:?}");
+        }
     }
 }
