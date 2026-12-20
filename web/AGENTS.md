@@ -24,12 +24,12 @@ For architecture details, file ownership, and styling tokens/conventions, load t
 
 Run focused checks for the affected layer (reuse existing build outputs when inputs have not changed):
 
-| Scope / Files | Command |
-| --- | --- |
-| TS logic & DOM (`web/typescript/**/*.test.ts(x)`) | `pnpm test:unit` & `pnpm typecheck` |
-| Real browser APIs (`web/typescript/**/*.browser.test.ts(x)`) | `pnpm test:browser` |
-| Django views, templates, Markdown (`web/tests/test_*.py`) | `uv run manage.py test <label>` |
-| Native Markdown directives / sanitizer (`native/markdown/`) | Rust tests in `native/markdown` + Python integration tests |
-| Navigation (`web/e2e/{base,htmx,native}/*.spec.ts`) | `pnpm test:e2e:htmx` / `pnpm test:e2e:native` (both `test:e2e:base:*` for shared changes) |
-| Template SSR & hydration (`web/e2e/ssr/*.ssr.spec.ts`) | `pnpm test:ssr` (includes SSR build + Django + browser checks) |
-| Build config, manifests, static integration | `pnpm build:all` (or `pnpm build` / `pnpm build:ssr` if narrower) |
+| Scope / Files                                                | Command                                                                                   |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| TS logic & DOM (`web/typescript/**/*.test.ts(x)`)            | `pnpm test:unit` & `pnpm typecheck`                                                       |
+| Real browser APIs (`web/typescript/**/*.browser.test.ts(x)`) | `pnpm test:browser`                                                                       |
+| Django views, templates, Markdown (`web/tests/test_*.py`)    | `uv run manage.py test <label>`                                                           |
+| Native Markdown directives / sanitizer (`native/markdown/`)  | Rust tests in `native/markdown` + Python integration tests                                |
+| Navigation (`web/e2e/{base,htmx,native}/*.spec.ts`)          | `pnpm test:e2e:htmx` / `pnpm test:e2e:native` (both `test:e2e:base:*` for shared changes) |
+| Template SSR & hydration (`web/e2e/ssr/*.ssr.spec.ts`)       | `pnpm test:ssr` (includes SSR build + Django + browser checks)                            |
+| Build config, manifests, static integration                  | `pnpm build:all` (or `pnpm build` / `pnpm build:ssr` if narrower)                         |
