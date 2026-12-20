@@ -364,29 +364,6 @@ fn child_initialized_shared_ext_is_visible_to_parent() {
 }
 
 #[test]
-fn pure_builtin_inline_rules_are_pair_probe_reusable() {
-    let md = MarkdownIt::new();
-    let rules = md.inline.rules();
-    for marker in ['*', '_', '~', '\n', '&', ']', '\\', '`'] {
-        assert!(
-            rules
-                .checks
-                .iter()
-                .any(|rule| rule.marker == marker && rule.pair_probe_reusable),
-            "expected a reusable rule for marker {marker:?}",
-        );
-    }
-    // AutolinkScanner invokes LinkFormatter, which may be stateful, so it must stay non-reusable.
-    assert!(
-        rules
-            .checks
-            .iter()
-            .filter(|rule| rule.marker == '<')
-            .all(|rule| !rule.pair_probe_reusable)
-    );
-}
-
-#[test]
 fn prefixed_link_probe_at_child_window_boundary_does_not_panic() {
     use crate::parser::inline::InlineRule;
 
@@ -460,30 +437,166 @@ fn overlapping_sibling_windows_share_link_preflight_state() {
 }
 
 #[test]
-fn stateful_link_formatter_is_not_bypassed_by_pair_probe_suffix_cache() {
+fn pair_probe_suffix_cache_keeps_custom_rules_linear() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::links::LinkFormatter;
+    use crate::parser::inline::InlineRule;
     use crate::parser::inline::helpers::paired_span::{PairOptions, scan_inline};
 
-    #[derive(Debug)]
-    struct CountingFormatter(AtomicUsize);
-    impl LinkFormatter for CountingFormatter {
-        fn validate_link(&self, _url: &str) -> Option<()> {
-            (self.0.fetch_add(1, Ordering::Relaxed) < 2).then_some(())
+    #[derive(Debug, Default)]
+    struct CustomChecks(AtomicUsize);
+
+    struct CustomOpaque;
+    impl InlineRule for CustomOpaque {
+        const MARKER: char = '!';
+
+        fn check(state: &mut InlineState<'_>) -> Option<usize> {
+            state
+                .markdown_it()
+                .ext
+                .get::<CustomChecks>()
+                .unwrap()
+                .0
+                .fetch_add(1, Ordering::Relaxed);
+            state.remaining().starts_with("!}").then_some(2)
         }
-        fn normalize_link(&self, url: &str) -> String {
-            url.to_owned()
-        }
-        fn normalize_link_text(&self, url: &str) -> String {
-            url.to_owned()
+
+        fn run(_state: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
+            None
         }
     }
 
     let mut md = MarkdownIt::new();
-    md.link_formatter = Box::new(CountingFormatter(AtomicUsize::new(0)));
+    md.ext.insert(CustomChecks::default());
+    md.inline.add_rule::<CustomOpaque>().before_all();
 
-    let source = format!("&amp;{}&amp;&amp;<https://example.test/}}>", "x".repeat(64));
+    let count = 256;
+    let source = "«`a`!}".repeat(count);
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        &source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    let options = PairOptions::new("«", "}");
+    for (offset, _) in source.match_indices('«') {
+        assert!(scan_inline(&mut state, offset, &options).is_none());
+    }
+    let checks = md
+        .ext
+        .get::<CustomChecks>()
+        .unwrap()
+        .0
+        .load(Ordering::Relaxed);
+    assert!(
+        checks <= 4 * count,
+        "expected linear custom rule checks, got {checks} for {count} openers"
+    );
+}
+
+#[test]
+fn pair_probe_suffix_cache_isolates_link_depths() {
+    use crate::parser::inline::InlineRule;
+    use crate::parser::inline::helpers::paired_span::{PairOptions, scan_inline};
+
+    // Skips `!}` whenever `in_link()` is true at `!`.
+    struct OpaqueInLink;
+    impl InlineRule for OpaqueInLink {
+        const MARKER: char = '!';
+
+        fn check(state: &mut InlineState<'_>) -> Option<usize> {
+            (state.in_link() && state.remaining().starts_with("!}")).then_some(2)
+        }
+
+        fn run(_state: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
+            None
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    crate::plugins::html::add(&mut md);
+    md.inline.add_rule::<OpaqueInLink>().before_all();
+    let options = PairOptions::new("«", "}");
+
+    // At `</a>` (past `pos_min`, with empty `trailing_text`), both
+    // `html_link_depth == 2` and `html_link_depth == 1` have `in_link() == true`,
+    // but only depth 1 exits the link after `</a>` and exposes `}`.
+    let source = format!("«{}«`a`</a>!}}", "x".repeat(64));
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        &source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    let offsets: Vec<usize> = source.match_indices('«').map(|(i, _)| i).collect();
+
+    state.links.html_link_depth = 2;
+    assert!(scan_inline(&mut state, offsets[0], &options).is_none());
+    assert!(scan_inline(&mut state, offsets[1], &options).is_none());
+
+    state.links.html_link_depth = 1;
+    assert!(scan_inline(&mut state, offsets[1], &options).is_some());
+
+    // Likewise, `markdown_link_depth == 1` (survives `</a>`) must not share a
+    // cached failure with `html_link_depth == 1` (clears on `</a>`).
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        &source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+    state.links.markdown_link_depth = 1;
+    assert!(scan_inline(&mut state, offsets[0], &options).is_none());
+    assert!(scan_inline(&mut state, offsets[1], &options).is_none());
+
+    state.links.markdown_link_depth = 0;
+    state.links.html_link_depth = 1;
+    assert!(scan_inline(&mut state, offsets[1], &options).is_some());
+}
+
+#[test]
+fn pair_probe_suffix_cache_respects_window_start_prev_char() {
+    use crate::parser::inline::InlineRule;
+    use crate::parser::inline::helpers::paired_span::{PairOptions, scan_inline};
+
+    // Skips `!}` only when immediately preceded by `;` inside the pair body.
+    struct OpaqueAfterSemicolon;
+    impl InlineRule for OpaqueAfterSemicolon {
+        const MARKER: char = '!';
+
+        fn check(state: &mut InlineState<'_>) -> Option<usize> {
+            (state.prev_char() == Some(';') && state.remaining().starts_with("!}")).then_some(2)
+        }
+
+        fn run(_state: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
+            None
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    md.inline.add_rule::<OpaqueAfterSemicolon>().before_all();
+
+    // Probes from `offsets[0]` and `offsets[1]` cross `offsets[2]` (`&amp;`) as
+    // an opaque entity (leaving `trailing_text` empty and `prev_char() == Some(';')`),
+    // so `offsets[1]` caches a failed suffix at `!`. Probing from `offsets[2]`
+    // starts its window at `!` (`pos == pos_min`, `prev_char() == None`), so it
+    // must not reuse that cached failure.
+    let source = format!("&amp;{}&amp;`a`&amp;!}}", "x".repeat(64));
     let mut document = Document::new(Root::new());
     let mut state = InlineState::new(
         &mut document,
@@ -498,9 +611,9 @@ fn stateful_link_formatter_is_not_bypassed_by_pair_probe_suffix_cache() {
     let options = PairOptions::new("&amp;", "}");
     let offsets: Vec<usize> = source.match_indices("&amp;").map(|(i, _)| i).collect();
     assert_eq!(offsets.len(), 3);
+
     assert!(scan_inline(&mut state, offsets[0], &options).is_none());
     assert!(scan_inline(&mut state, offsets[1], &options).is_none());
-    // On the 3rd probe the formatter rejects the autolink, exposing `}` as the closer.
     assert!(scan_inline(&mut state, offsets[2], &options).is_some());
 }
 
@@ -555,4 +668,353 @@ fn outer_scan_can_reuse_a_retained_nested_candidate() {
         LinkTarget::Inline { href: Some(href), .. } if href == "inner"
     ));
     assert_eq!(candidate.end, "[x](inner)".len());
+}
+
+#[test]
+fn link_rule_flags_track_rule_mutations_and_dynamic_plugins() {
+    use crate::plugin::PluginSpec;
+
+    #[derive(Debug)]
+    struct DummyLeaf;
+
+    let mut md = MarkdownIt::empty();
+    crate::plugins::cmark::block::paragraph::add(&mut md);
+
+    // Compile before adding link/image rules.
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: false,
+            has_bare_link: false,
+            has_bang_link: false,
+        }
+    );
+
+    // Adding a dynamic rule on `[` alone does not set `has_bracket_markers`
+    // until a `]` rule is also present.
+    PluginSpec::new("dyn-open")
+        .inline_leaf::<DummyLeaf>()
+        .marker('[')
+        .parse(|_| None)
+        .render_html(|_, _| {})
+        .finish()
+        .install(&mut md);
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: false,
+            has_bare_link: false,
+            has_bang_link: false,
+        }
+    );
+    PluginSpec::new("dyn-close")
+        .inline_leaf::<DummyLeaf>()
+        .marker(']')
+        .parse(|_| None)
+        .render_html(|_, _| {})
+        .finish()
+        .install(&mut md);
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: true,
+            has_bare_link: false,
+            has_bang_link: false,
+        }
+    );
+
+    // Adding links and images invalidates and updates cached flags.
+    crate::plugins::cmark::inline::link::add(&mut md);
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: true,
+            has_bare_link: true,
+            has_bang_link: false,
+        }
+    );
+    assert_eq!(
+        md.render("[[a](inner)](outer)"),
+        "<p>[<a href=\"inner\">a</a>](outer)</p>\n"
+    );
+
+    crate::plugins::cmark::inline::image::add(&mut md);
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: true,
+            has_bare_link: true,
+            has_bang_link: true,
+        }
+    );
+    assert_eq!(
+        md.render("[![alt](img)](outer)"),
+        "<p><a href=\"outer\"><img src=\"img\" alt=\"alt\"></a></p>\n"
+    );
+    assert_eq!(
+        md.render("![[a](inner)](img)"),
+        "<p><img src=\"img\" alt=\"a\"></p>\n"
+    );
+
+    // Removing link or image rules invalidates cached flags and changes parsing.
+    md.inline
+        .remove_rule::<crate::parser::inline::helpers::full_link::LinkPrefixScanner<'!', true>>();
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: true,
+            has_bare_link: true,
+            has_bang_link: false,
+        }
+    );
+    assert_eq!(
+        md.render("[![alt](img)](outer)"),
+        "<p>[!<a href=\"img\">alt</a>](outer)</p>\n"
+    );
+
+    md.inline
+        .remove_rule::<crate::parser::inline::helpers::full_link::LinkScanner<false>>();
+    crate::plugins::cmark::inline::image::add(&mut md);
+    assert_eq!(
+        md.inline.rules().link_rule_flags(),
+        LinkRuleFlags {
+            has_bracket_markers: true,
+            has_bare_link: false,
+            has_bang_link: true,
+        }
+    );
+    // Without bare links, `[a](inner)` inside an image alt is literal brackets.
+    assert_eq!(
+        md.render("![[a](inner)](img)"),
+        "<p><img src=\"img\" alt=\"[a](inner)\"></p>\n"
+    );
+}
+
+#[test]
+fn plain_close_distinguishes_closed_rejected_and_need_scan() {
+    use std::cell::Cell;
+
+    use crate::parser::inline::InlineRule;
+
+    fn query(start: usize, retention: ScanRetention) -> CandidateQuery {
+        CandidateQuery {
+            start,
+            depth: 0,
+            ctx: ProbeContext {
+                links: crate::parser::inline::state::LinkContext::default(),
+                special_scan_disabled: false,
+            },
+            enable_nested: false,
+            fallback: InlineTargetFallback::Reference,
+            retention,
+        }
+    }
+
+    let md = MarkdownIt::new();
+    let env = ScanEnv::new(None);
+
+    // 1. Direct `Closed`: plain label with no inner `(` or reference definitions.
+    {
+        let source = "[label](u)";
+        let mut document = Document::new(Root::new());
+        let mut state = InlineState::new(
+            &mut document,
+            source,
+            0,
+            source.len(),
+            &md,
+            md.inline.rules(),
+            0,
+            0,
+        );
+        let _ = state.scan_limit_cache();
+        assert_eq!(
+            env.try_plain_close(&mut state, query(0, ScanRetention::Full), false),
+            PlainClose::Closed(6)
+        );
+        // With potential references, the same non-empty label must fall back to scanning.
+        assert_eq!(
+            env.try_plain_close(&mut state, query(0, ScanRetention::Full), true),
+            PlainClose::NeedScan
+        );
+    }
+
+    // 2. Direct `Rejected`: closing `]` lies outside the truncated window, so
+    // `scan_candidate_inner` fails immediately without invoking `scan_label`.
+    {
+        let source = "[label](u)";
+        let mut document = Document::new(Root::new());
+        let mut state = InlineState::new(&mut document, source, 0, 6, &md, md.inline.rules(), 0, 0);
+        let _ = state.scan_limit_cache();
+        assert_eq!(
+            env.try_plain_close(&mut state, query(0, ScanRetention::Full), false),
+            PlainClose::Rejected
+        );
+        let outcome = env.scan_candidate_inner(&mut state, query(0, ScanRetention::Full), false);
+        assert!(outcome.candidate.is_none());
+        let shared = state.scan_limit_cache().borrow();
+        assert!(shared.link_scan.labels.is_empty());
+        assert!(shared.link_scan.failed_labels.is_empty());
+    }
+
+    // 3. `NeedScan` fallback: inner `(` or a non-plain rule marker requires
+    // token-by-token scanning, which still runs plugin hooks.
+    {
+        let source = "[a(b)](u)";
+        let mut document = Document::new(Root::new());
+        let mut state = InlineState::new(
+            &mut document,
+            source,
+            0,
+            source.len(),
+            &md,
+            md.inline.rules(),
+            0,
+            0,
+        );
+        let _ = state.scan_limit_cache();
+        assert_eq!(
+            env.try_plain_close(&mut state, query(0, ScanRetention::Full), false),
+            PlainClose::NeedScan
+        );
+    }
+
+    thread_local! {
+        static HOOK_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+    struct CountMarker;
+    impl InlineRule for CountMarker {
+        const MARKER: char = '@';
+
+        fn check(_: &mut InlineState<'_>) -> Option<usize> {
+            HOOK_CALLS.with(|calls| calls.set(calls.get() + 1));
+            None
+        }
+
+        fn run(_: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
+            None
+        }
+    }
+
+    let mut md_with_hook = MarkdownIt::new();
+    md_with_hook.inline.add_rule::<CountMarker>();
+    let source = "[a@b](u)";
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        source,
+        0,
+        source.len(),
+        &md_with_hook,
+        md_with_hook.inline.rules(),
+        0,
+        0,
+    );
+    let _ = state.scan_limit_cache();
+    HOOK_CALLS.with(|calls| calls.set(0));
+    assert_eq!(
+        env.try_plain_close(&mut state, query(0, ScanRetention::None), false),
+        PlainClose::NeedScan
+    );
+    let outcome = env.scan_candidate_inner(&mut state, query(0, ScanRetention::None), false);
+    assert!(outcome.candidate.is_some());
+    assert_eq!(HOOK_CALLS.with(Cell::get), 1);
+}
+
+#[test]
+fn label_cache_isolates_in_link_depth_at_same_link_level() {
+    use crate::parser::inline::InlineRule;
+    use crate::parser::inline::state::LinkContext;
+
+    /// Consumes `@]` only when `in_link()` is true, hiding the closing `]`.
+    struct HideCloseInLink;
+
+    impl InlineRule for HideCloseInLink {
+        const MARKER: char = '@';
+        const NAMES: &'static [&'static str] = &["hide_close_in_link"];
+
+        fn check(state: &mut InlineState<'_>) -> Option<usize> {
+            (state.in_link() && state.remaining().starts_with("@]")).then_some(2)
+        }
+
+        fn run(_: &mut InlineState<'_>) -> Option<(Option<crate::document::NodeId>, usize)> {
+            None
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    md.inline.add_rule::<HideCloseInLink>();
+    let env = ScanEnv::new(None);
+    let source = "[@](u)";
+    let mut document = Document::new(Root::new());
+    let mut state = InlineState::new(
+        &mut document,
+        source,
+        0,
+        source.len(),
+        &md,
+        md.inline.rules(),
+        0,
+        0,
+    );
+
+    // Populate the label cache with `link_level == 0`, `in_link() == false`.
+    let outside = env.scan_candidate_abs(
+        &mut state,
+        CandidateQuery {
+            start: 0,
+            depth: 0,
+            ctx: ProbeContext {
+                links: LinkContext::default(),
+                special_scan_disabled: false,
+            },
+            enable_nested: false,
+            fallback: InlineTargetFallback::Reference,
+            retention: ScanRetention::Full,
+        },
+    );
+    assert!(outside.candidate.is_some());
+
+    // Same `link_level == 0`, but `html_link_depth == 1` (`in_link() == true`):
+    // must not reuse the cached close at index 2.
+    let in_html_link = env.scan_candidate_abs(
+        &mut state,
+        CandidateQuery {
+            start: 0,
+            depth: 0,
+            ctx: ProbeContext {
+                links: LinkContext {
+                    link_level: 0,
+                    markdown_link_depth: 0,
+                    html_link_depth: 1,
+                },
+                special_scan_disabled: false,
+            },
+            enable_nested: false,
+            fallback: InlineTargetFallback::Reference,
+            retention: ScanRetention::Full,
+        },
+    );
+    assert!(in_html_link.candidate.is_none());
+
+    // Same `link_level == 0` with `markdown_link_depth == 1` (`in_link() == true`).
+    let in_md_link = env.scan_candidate_abs(
+        &mut state,
+        CandidateQuery {
+            start: 0,
+            depth: 0,
+            ctx: ProbeContext {
+                links: LinkContext {
+                    link_level: 0,
+                    markdown_link_depth: 1,
+                    html_link_depth: 0,
+                },
+                special_scan_disabled: false,
+            },
+            enable_nested: false,
+            fallback: InlineTargetFallback::Reference,
+            retention: ScanRetention::Full,
+        },
+    );
+    assert!(in_md_link.candidate.is_none());
 }

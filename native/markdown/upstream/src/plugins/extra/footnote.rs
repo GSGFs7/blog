@@ -25,21 +25,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::MarkdownIt;
 use crate::common::extset::RootExtSet;
-use crate::document::{Document, Node, NodeId, StructuralEvent};
+use crate::document::{Document, Node, NodeChildren, NodeId};
 use crate::parser::block::{BlockRule, BlockState};
 use crate::parser::core::{CoreRule, CoreState};
-use crate::parser::inline::{InlineRule, InlineState};
+use crate::parser::inline::{InlineRule, InlineState, LinkContext};
 use crate::reference::normalize_reference;
 use crate::render::{
     EmptyRenderer,
     NodeRenderer,
     PlainTextBlockRenderer,
     RenderContext,
+    U64Buf,
     Writer,
     write_html_close,
-    write_html_open,
-    write_html_self_close,
-    write_html_text,
+    write_html_open_with,
 };
 
 const FOOTNOTE_INDENT: i32 = 4;
@@ -53,60 +52,33 @@ enum FootnoteDefinition {
 }
 
 // something[^1]
+/// Inline AST node for a footnote reference (`[^note]` or `^[inline]`).
 #[derive(Debug)]
-struct FootnoteReference {
-    number: usize,
-    sub_id: usize,
+pub struct FootnoteReference {
+    /// One-based footnote number assigned in first-reference order.
+    pub number: usize,
+    /// One-based occurrence index for repeated references to the same footnote.
+    pub sub_id: usize,
 }
 
-impl FootnoteReference {
-    fn item_id(number: usize) -> String {
-        format!("fn{number}")
-    }
-
-    fn ref_id(number: usize, sub_id: usize) -> String {
-        if sub_id == 1 {
-            format!("fnref{number}")
-        } else {
-            format!("fnref{number}:{sub_id}")
-        }
-    }
-
-    fn href(&self) -> String {
-        format!("#{}", Self::item_id(self.number))
-    }
-
-    fn id(&self) -> String {
-        Self::ref_id(self.number, self.sub_id)
-    }
-}
-
-// rendered footnote definition at the bottom of HTML
+/// Block AST container for the rendered footnotes section at the end of a document.
 #[derive(Debug)]
-struct FootnoteSection;
+pub struct FootnoteSection;
 
-// rendered footnote reference
+/// Block AST item inside [`FootnoteSection`] representing one numbered footnote.
 #[derive(Debug)]
-struct FootnoteItem {
-    number: usize,
+pub struct FootnoteItem {
+    /// One-based footnote number matching [`FootnoteReference::number`].
+    pub number: usize,
 }
 
-impl FootnoteItem {
-    fn id(&self) -> String {
-        FootnoteReference::item_id(self.number)
-    }
-}
-
+/// Inline AST node for a back-reference link from a [`FootnoteItem`] to a [`FootnoteReference`].
 #[derive(Debug)]
-struct FootnoteBackref {
-    number: usize,
-    sub_id: usize,
-}
-
-impl FootnoteBackref {
-    fn href(&self) -> String {
-        format!("#{}", FootnoteReference::ref_id(self.number, self.sub_id))
-    }
+pub struct FootnoteBackref {
+    /// One-based footnote number matching [`FootnoteReference::number`].
+    pub number: usize,
+    /// One-based occurrence index matching [`FootnoteReference::sub_id`].
+    pub sub_id: usize,
 }
 
 // --- plugin state ---
@@ -148,9 +120,36 @@ impl FootnoteEnv {
     }
 }
 
+/// Source window and inline context for one inline-footnote scan probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct FootnoteScanWindow {
+    start: usize,
+    end: usize,
+    depth: u32,
+    links: LinkContext,
+}
+
+impl FootnoteScanWindow {
+    fn with_available_nesting(self, available_nesting: u32) -> FootnoteScanKey {
+        FootnoteScanKey {
+            window: self,
+            available_nesting,
+        }
+    }
+}
+
+/// Cache key for one inline-footnote scan probe.
+///
+/// The same window may yield different outcomes when fewer nested levels remain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct FootnoteScanKey {
+    window: FootnoteScanWindow,
+    available_nesting: u32,
+}
+
 #[derive(Debug)]
 struct FootnoteScanBudget {
-    ends: HashMap<(usize, usize, u32, i32, u32), Option<usize>>,
+    ends: HashMap<FootnoteScanKey, Option<usize>>,
     remaining_steps: usize,
 }
 
@@ -170,23 +169,6 @@ struct FootnoteScanState {
     content_depth: u32,
 }
 
-struct FootnoteDepthGuard {
-    scans: FootnoteScans,
-    parent_budget: Option<FootnoteScanBudget>,
-}
-
-impl Drop for FootnoteDepthGuard {
-    fn drop(&mut self) {
-        let mut state = self.scans.0.lock().unwrap();
-        if let Some(parent_budget) = self.parent_budget.take() {
-            state.budget = parent_budget;
-            state.content_depth -= 1;
-        } else {
-            state.scan_depth -= 1;
-        }
-    }
-}
-
 /// Scan state for one inline source, shared by nested sessions.
 #[derive(Debug, Clone)]
 struct FootnoteScans(Arc<Mutex<FootnoteScanState>>);
@@ -204,7 +186,7 @@ impl FootnoteScans {
         })))
     }
 
-    fn enter_content(&self, content_len: usize, max_nesting: u32) -> Option<FootnoteDepthGuard> {
+    fn enter_content(&self, content_len: usize, max_nesting: u32) -> Option<impl Drop> {
         let mut state = self.0.lock().unwrap();
         if state.content_depth >= max_nesting.min(Self::MAX_DEPTH) {
             return None;
@@ -214,39 +196,41 @@ impl FootnoteScans {
         // bodies are disjoint, and the number of body levels is bounded.
         let parent_budget =
             std::mem::replace(&mut state.budget, FootnoteScanBudget::new(content_len));
-        Some(FootnoteDepthGuard {
-            scans: self.clone(),
-            parent_budget: Some(parent_budget),
-        })
+        let scans = self.clone();
+        Some(crate::common::ScopeGuard::new((), move |()| {
+            let mut state = scans.0.lock().unwrap();
+            state.budget = parent_budget;
+            state.content_depth -= 1;
+        }))
     }
 
     fn memoized_end(
         &self,
-        window: (usize, usize, u32, i32),
+        window: FootnoteScanWindow,
         max_nesting: u32,
         scan: impl FnOnce() -> Option<usize>,
     ) -> Option<usize> {
         let key = {
             let mut state = self.0.lock().unwrap();
-            let available = max_nesting
+            let available_nesting = max_nesting
                 .min(Self::MAX_DEPTH)
                 .saturating_sub(state.scan_depth + state.content_depth);
-            let key = (window.0, window.1, window.2, window.3, available);
+            let key = window.with_available_nesting(available_nesting);
             if let Some(end) = state.budget.ends.get(&key) {
                 return *end;
             }
             // Rejected checks count too: other rules may retry after the limit.
             state.budget.remaining_steps = state.budget.remaining_steps.checked_sub(1)?;
-            if available == 0 {
+            if available_nesting == 0 {
                 return None;
             }
             state.scan_depth += 1;
             key
         };
-        let _depth = FootnoteDepthGuard {
-            scans: self.clone(),
-            parent_budget: None,
-        };
+        let scans = self.clone();
+        let _depth = crate::common::ScopeGuard::new((), move |()| {
+            scans.0.lock().unwrap().scan_depth -= 1;
+        });
         // Nested scans use the same cache, so release the lock before scanning.
         let end = scan();
         self.0.lock().unwrap().budget.ends.insert(key, end);
@@ -542,14 +526,19 @@ impl FootnoteInlineScanner {
         let mut child = state.child_state_at(
             content_start..state.remaining().len(),
             state.depth,
-            state.link_level,
+            state.links,
         )?;
         let scans = child
             .shared_ext()
             .get_or_insert_with(|| FootnoteScans::new(child.src.len()))
             .clone();
         let end = scans.memoized_end(
-            (child.pos, child.pos_max, child.depth, child.link_level),
+            FootnoteScanWindow {
+                start: child.pos,
+                end: child.pos_max,
+                depth: child.depth,
+                links: child.links,
+            },
             child.markdown_it().max_nesting,
             || Self::scan_end(&mut child, &scans),
         )?;
@@ -573,7 +562,7 @@ impl InlineRule for FootnoteInlineScanner {
 
         #[cfg(feature = "sourcemap")]
         let srcmap = state.get_map(state.pos + content.start, state.pos + content.end);
-        let children = state.parse_child_at(content, state.depth, state.link_level, |_| {})?;
+        let children = state.parse_child_at(content, state.depth, state.links, |_| {})?;
         let paragraph = state
             .document
             .create_node(crate::plugins::cmark::block::paragraph::Paragraph);
@@ -606,20 +595,16 @@ struct FootnoteFinalizeRule;
 
 impl FootnoteFinalizeRule {
     /// Collect definitions in postorder so nested inline footnotes remain discoverable.
-    fn collect(document: &mut Document, env: &FootnoteEnv) -> Vec<Option<Vec<NodeId>>> {
-        let definitions: Vec<_> = document
-            .events(document.root())
-            .filter_map(|event| match event {
-                StructuralEvent::Exit(node) | StructuralEvent::Leaf(node)
-                    if node.is::<FootnoteDefinition>() =>
-                {
-                    Some(node.id())
-                }
-                _ => None,
-            })
-            .collect();
+    fn collect(document: &mut Document, env: &FootnoteEnv) -> Vec<Option<NodeChildren>> {
+        let mut definitions = Vec::new();
+        document.walk_postorder(document.root(), |node| {
+            if node.is::<FootnoteDefinition>() {
+                definitions.push(node.id());
+            }
+        });
 
-        let mut collected = vec![None; env.ref_counts.len()];
+        let mut collected = Vec::new();
+        collected.resize_with(env.ref_counts.len(), || None);
         for id in definitions {
             let definition = document
                 .node(id)
@@ -632,15 +617,20 @@ impl FootnoteFinalizeRule {
             if let Some(index) = index {
                 let slot = &mut collected[index];
                 if slot.is_none() {
-                    *slot = Some(document.take_children(id));
+                    *slot = Some(document.take_children_inline(id));
                 }
             }
 
             // Detach all sibling definitions at once. Each stays alive until its turn.
             if let Some(parent) = document.parent(id) {
-                let mut children = document.take_children(parent);
-                children.retain(|&child| !document.node(child).is::<FootnoteDefinition>());
-                document.attach_children(parent, children);
+                if document.children(parent).len() == 1 {
+                    debug_assert_eq!(document.children(parent)[0], id);
+                    let _ = document.take_children_inline(parent);
+                } else {
+                    let mut children = document.take_children(parent);
+                    children.retain(|&child| !document.node(child).is::<FootnoteDefinition>());
+                    document.attach_children(parent, children);
+                }
             }
             document.discard_node(id);
         }
@@ -716,6 +706,15 @@ impl CoreRule for FootnotePreparation {
 
 // --- renderers ---
 
+fn write_ref_id(output: &mut Writer, number: usize, sub_id: usize) {
+    output.write_str("fnref");
+    output.write_u64(number as u64);
+    if sub_id != 1 {
+        output.write_char(':');
+        output.write_u64(sub_id as u64);
+    }
+}
+
 struct FootnoteReferenceRenderer;
 
 impl NodeRenderer<FootnoteReference> for FootnoteReferenceRenderer {
@@ -726,18 +725,17 @@ impl NodeRenderer<FootnoteReference> for FootnoteReferenceRenderer {
         _context: &mut RenderContext<'_>,
         output: &mut Writer,
     ) {
-        let mut attrs = node.attrs().to_vec();
-        attrs.push(("class".into(), "footnote-ref".into()));
+        let mut buf = U64Buf::new();
+        let num_str = buf.format(value.number as u64);
 
-        write_html_open(output, "sup", &attrs);
-        write_html_open(
-            output,
-            "a",
-            &[("href".into(), value.href()), ("id".into(), value.id())],
-        );
-        write_html_text(output, &format!("[{}]", value.number));
-        write_html_close(output, "a");
-        write_html_close(output, "sup");
+        write_html_open_with(output, "sup", node.attrs(), [("class", "footnote-ref")]);
+        output.write_str("<a href=\"#fn");
+        output.write_str(num_str);
+        output.write_str("\" id=\"");
+        write_ref_id(output, value.number, value.sub_id);
+        output.write_str("\">[");
+        output.write_str(num_str);
+        output.write_str("]</a></sup>");
     }
 }
 
@@ -752,16 +750,15 @@ impl NodeRenderer<FootnoteSection> for FootnoteSectionRenderer {
         output: &mut Writer,
     ) {
         context.cr(output);
-        write_html_self_close(
-            output,
-            "hr",
-            &[("class".into(), "footnotes-sep".into())],
-            context.options().xhtml_out,
-        );
+        if context.options().xhtml_out {
+            output.write_str("<hr class=\"footnotes-sep\" />");
+        } else {
+            output.write_str("<hr class=\"footnotes-sep\">");
+        }
         context.cr(output);
-        write_html_open(output, "section", &[("class".into(), "footnotes".into())]);
+        output.write_str("<section class=\"footnotes\">");
         context.cr(output);
-        write_html_open(output, "ol", &[("class".into(), "footnotes-list".into())]);
+        output.write_str("<ol class=\"footnotes-list\">");
         context.cr(output);
         context.render_children(node.id(), output);
         context.cr(output);
@@ -782,12 +779,9 @@ impl NodeRenderer<FootnoteItem> for FootnoteItemRenderer {
         context: &mut RenderContext<'_>,
         output: &mut Writer,
     ) {
-        let attrs = [
-            ("id".into(), value.id()),
-            ("class".into(), "footnote-item".into()),
-        ];
-
-        write_html_open(output, "li", &attrs);
+        output.write_str("<li id=\"fn");
+        output.write_u64(value.number as u64);
+        output.write_str("\" class=\"footnote-item\">");
         context.render_children(node.id(), output);
         write_html_close(output, "li");
         context.cr(output);
@@ -804,20 +798,17 @@ impl NodeRenderer<FootnoteBackref> for FootnoteBackrefRenderer {
         _context: &mut RenderContext<'_>,
         output: &mut Writer,
     ) {
-        write_html_text(output, " ");
-        let href = ("href".into(), value.href());
-        let class = ("class".into(), "footnote-backref".into());
+        output.write_str(" <a href=\"#");
+        write_ref_id(output, value.number, value.sub_id);
+        output.write_str("\" class=\"footnote-backref\"");
         if let Some(label) = &self.0.backref_aria_label {
-            write_html_open(
-                output,
-                "a",
-                &[href, class, ("aria-label".into(), label.clone())],
-            );
-        } else {
-            write_html_open(output, "a", &[href, class]);
+            output.write_str(" aria-label=\"");
+            output.write_escaped_html(label);
+            output.write_char('"');
         }
+        output.write_char('>');
         if let Some(text) = &self.0.backref_text {
-            write_html_text(output, text);
+            output.write_escaped_html(text);
         } else {
             output.write_str("&#8617;");
         }
@@ -828,13 +819,36 @@ impl NodeRenderer<FootnoteBackref> for FootnoteBackrefRenderer {
 // --- pub method ---
 
 /// HTML rendering options for links from footnotes back to their references.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FootnoteOptions {
     /// Visible text of each backreference, escaped as HTML text.
     /// The default is `↩`.
     pub backref_text: Option<String>,
     /// Accessible name of each backreference. By default, no `aria-label` is added.
     pub backref_aria_label: Option<String>,
+}
+
+impl FootnoteOptions {
+    /// Create default footnote rendering options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Override the visible text of each footnote backreference.
+    pub fn with_backref_text(mut self, backref_text: impl Into<Option<String>>) -> Self {
+        self.backref_text = backref_text.into();
+        self
+    }
+
+    /// Set the `aria-label` attribute for each footnote backreference.
+    pub fn with_backref_aria_label(
+        mut self,
+        backref_aria_label: impl Into<Option<String>>,
+    ) -> Self {
+        self.backref_aria_label = backref_aria_label.into();
+        self
+    }
 }
 
 /// Register footnotes with [`FootnoteOptions::default`].

@@ -14,7 +14,7 @@
 //! ```
 
 use crate::MarkdownIt;
-use crate::document::{Document, HtmlAttributes, NodeId, StructuralEvent, Text};
+use crate::document::{Document, HtmlAttributes, NodeId, Text};
 use crate::parser::core::{CoreRule, CoreState};
 use crate::plugins::cmark::block::list::{BulletList, ListItem, OrderedList};
 use crate::plugins::cmark::block::paragraph::Paragraph;
@@ -89,14 +89,12 @@ impl CoreRule for TaskListRule {
 /// Transform task-list markers in place.
 pub fn process(document: &mut Document) {
     let mut plans = Vec::new();
-    for event in document.events(document.root()) {
-        let list = match event {
-            StructuralEvent::Enter(node) if node.is::<BulletList>() || node.is::<OrderedList>() => {
-                node
-            }
-            _ => continue,
-        };
-        for &item in list.children() {
+    for list in document.subtree(document.root()) {
+        let items = list.children();
+        if items.is_empty() || !(list.is::<BulletList>() || list.is::<OrderedList>()) {
+            continue;
+        }
+        for &item in items {
             if let Some(plan) = task_item_plan(document, list.id(), item) {
                 plans.push(plan);
             }
@@ -119,8 +117,9 @@ pub fn process(document: &mut Document) {
 
         if plan.marker_len != plan.text_len {
             document
-                .materialize_text(plan.text)
+                .value_mut::<Text>(plan.text)
                 .expect("task marker text must remain a Text node")
+                .content_mut()
                 .replace_range(0..plan.marker_len, "");
             // Keep the parse-time srcmap even though it still covers the removed marker.
         }
@@ -216,16 +215,20 @@ impl crate::render::NodeRenderer<TaskListMarker> for TaskListMarkerRenderer {
         context: &mut crate::render::RenderContext<'_>,
         output: &mut crate::render::Writer,
     ) {
-        let mut attrs = vec![
-            ("class".into(), "task-list-item-checkbox".into()),
-            ("disabled".into(), String::new()),
-            ("type".into(), "checkbox".into()),
-        ];
-        if marker.checked {
-            attrs.push(("checked".into(), String::new()));
-        }
-        crate::render::write_html_self_close(output, "input", &attrs, context.options().xhtml_out);
-        output.write_str(" ");
+        output.write_str(match (marker.checked, context.options().xhtml_out) {
+            (false, false) => {
+                r#"<input class="task-list-item-checkbox" disabled="" type="checkbox"> "#
+            }
+            (false, true) => {
+                r#"<input class="task-list-item-checkbox" disabled="" type="checkbox" /> "#
+            }
+            (true, false) => {
+                r#"<input class="task-list-item-checkbox" disabled="" type="checkbox" checked=""> "#
+            }
+            (true, true) => {
+                r#"<input class="task-list-item-checkbox" disabled="" type="checkbox" checked="" /> "#
+            }
+        });
     }
 }
 
@@ -402,10 +405,8 @@ mod tests {
         let text = md.render_document(&document, "text");
         let snapshot = format!("{document:?}");
         let markers = document
-            .events(document.root())
-            .filter(
-                |event| matches!(event, StructuralEvent::Leaf(node) if node.is::<TaskListMarker>()),
-            )
+            .subtree(document.root())
+            .filter(|node| node.children().is_empty() && node.is::<TaskListMarker>())
             .count();
         assert_eq!(markers, 3);
         assert_eq!(html.matches("type=\"checkbox\"").count(), 3);

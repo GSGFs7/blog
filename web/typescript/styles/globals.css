@@ -4,6 +4,7 @@
 
 @import "./layout.css" layer(components);
 @import "./navbar.css" layer(components);
+@import "../../templates/web/partials/festival/christmas.css" layer(components);
 @import "./footer.css" layer(components);
 
 @source "../../../templates/";

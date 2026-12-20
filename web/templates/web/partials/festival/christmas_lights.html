@@ -1,0 +1,20 @@
+<div
+  id="site-christmas-lights"
+  class="christmas-lights"
+  aria-hidden="true"
+  data-app-preserve
+>
+  <ul class="christmas-lights__list">
+    {% for _ in ""|ljust:20 %}
+      <li class="christmas-lights__item christmas-lights__item--{% cycle 'red' 'gold' 'green' 'blue' %}">
+        <svg class="christmas-lights__wire" viewBox="0 0 64 14" preserveAspectRatio="none" focusable="false">
+          <path d="M0 1 Q32 13 64 1" vector-effect="non-scaling-stroke" />
+        </svg>
+        <span class="christmas-lights__fixture">
+          <span class="christmas-lights__socket"></span>
+          <span class="christmas-lights__bulb"><span class="christmas-lights__glow"></span></span>
+        </span>
+      </li>
+    {% endfor %}
+  </ul>
+</div>

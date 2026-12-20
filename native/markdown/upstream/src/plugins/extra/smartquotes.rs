@@ -22,7 +22,6 @@ use crate::document::edit::EditBatch;
 use crate::document::text::{TextBoundary, TextEvent, TextProjectionKind};
 use crate::document::{Document, Node, NodeId, TextSpecial};
 use crate::parser::core::{CoreRule, CoreState};
-use crate::parser::inline::helpers::full_link::IndependentLabelSource;
 use crate::plugins::cmark::block::heading::ATXHeading;
 use crate::plugins::cmark::block::lheading::SetextHeader;
 use crate::plugins::cmark::block::list::ListItem;
@@ -77,6 +76,25 @@ impl<
     const CLOSE_SINGLE_QUOTE: char,
     const OPEN_DOUBLE_QUOTE: char,
     const CLOSE_DOUBLE_QUOTE: char,
+> SmartQuotesRule<OPEN_SINGLE_QUOTE, CLOSE_SINGLE_QUOTE, OPEN_DOUBLE_QUOTE, CLOSE_DOUBLE_QUOTE>
+{
+    /// Apply this rule's quote set to a document in place.
+    pub fn process(&self, document: &mut Document) {
+        let edits = edits_with::<
+            OPEN_SINGLE_QUOTE,
+            CLOSE_SINGLE_QUOTE,
+            OPEN_DOUBLE_QUOTE,
+            CLOSE_DOUBLE_QUOTE,
+        >(document);
+        edits.commit(document);
+    }
+}
+
+impl<
+    const OPEN_SINGLE_QUOTE: char,
+    const CLOSE_SINGLE_QUOTE: char,
+    const OPEN_DOUBLE_QUOTE: char,
+    const CLOSE_DOUBLE_QUOTE: char,
 > CoreRule
     for SmartQuotesRule<
         OPEN_SINGLE_QUOTE,
@@ -88,14 +106,7 @@ impl<
     const NAMES: &'static [&'static str] = &["extra::smartquotes", "smartquotes"];
 
     fn run(&self, state: &mut CoreState<'_>) {
-        let document = &mut *state.document;
-        let edits = edits_with::<
-            OPEN_SINGLE_QUOTE,
-            CLOSE_SINGLE_QUOTE,
-            OPEN_DOUBLE_QUOTE,
-            CLOSE_DOUBLE_QUOTE,
-        >(document);
-        edits.commit(document);
+        self.process(state.document);
     }
 }
 
@@ -128,11 +139,10 @@ fn edits_with<
                 };
             }
             if let TextEvent::Enter { node, .. } = event
-                && document.node(node).is::<Image>()
                 && document
-                    .node(node)
-                    .ext()
-                    .contains::<IndependentLabelSource>()
+                    .value::<Image>(node)
+                    .and_then(Image::raw_label)
+                    .is_some()
             {
                 opaque_image = Some(node);
                 return None;
@@ -193,7 +203,10 @@ fn edits_with<
             end = offset + 1;
         }
         content.push_str(&text.content()[end..]);
-        edits.replace_value(node, TextSpecial::new(content, text.markup(), text.info()));
+        edits.replace_value(
+            node,
+            TextSpecial::from_strs(&content, text.markup(), text.info()),
+        );
     }
     edits
 }
@@ -453,10 +466,8 @@ fn relevant_event(document: &Document, event: TextEvent) -> Option<RelevantEvent
 }
 
 fn smartquotes_projection<'a>(document: &'a Document, node: &'a Node) -> TextProjectionKind<'a> {
-    if node.is::<Image>()
-        && let Some(source) = node.ext().get::<IndependentLabelSource>()
-    {
-        TextProjectionKind::ReadOnly(&source.0)
+    if let Some(label) = node.cast::<Image>().and_then(Image::raw_label) {
+        TextProjectionKind::ReadOnly(label)
     } else if let Some(text) = document.text(node.id()) {
         // normal text, editable
         TextProjectionKind::Writable(text)

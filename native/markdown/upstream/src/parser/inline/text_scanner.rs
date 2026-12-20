@@ -13,9 +13,9 @@ pub(super) fn add(md: &mut MarkdownIt) {
 
 #[derive(Debug)]
 pub(crate) enum TextScannerImpl {
-    /// A dynamic wildcard rule must get a chance at every character.
+    /// A wildcard rule must get a chance at every character.
     Disabled,
-    SkipAscii(AsciiMarkSet),
+    SkipAscii(Box<[bool; 256]>),
     SkipRegex(Regex),
 }
 
@@ -27,15 +27,18 @@ impl TextScannerImpl {
             return Self::Disabled;
         }
 
-        markers.sort_unstable();
         if markers.iter().all(|marker| marker.is_ascii()) {
-            let mut set = AsciiMarkSet::default();
+            // A full byte table keeps non-ASCII bytes unmarked and lets the
+            // scan use the byte directly as an index.
+            let mut set = Box::new([false; 256]);
             for marker in markers {
-                set.insert(marker);
+                set[marker as usize] = true;
             }
             return Self::SkipAscii(set);
         }
 
+        markers.sort_unstable();
+        markers.dedup();
         let escaped = markers
             .into_iter()
             .map(|marker| regex::escape(&marker.to_string()))
@@ -47,14 +50,46 @@ impl TextScannerImpl {
     pub(in crate::parser::inline) fn find(&self, source: &str) -> usize {
         match self {
             Self::Disabled => 0,
-            Self::SkipAscii(markers) => source
-                .as_bytes()
-                .iter()
-                .position(|byte| markers.contains(*byte))
-                .unwrap_or(source.len()),
-            Self::SkipRegex(regex) => regex.find(source).map_or(0, |capture| capture.end()),
+            Self::SkipAscii(markers) => {
+                // Keep short runs in the caller; the tail loop is out of line
+                // but scans four bytes per iteration. Retune with
+                // `benchmarks/benches/text_scanner.rs`.
+                const INLINE_BYTES: usize = 32;
+                let (head, tail) = source.as_bytes().split_at(source.len().min(INLINE_BYTES));
+                if let Some(index) = head.iter().position(|&byte| markers[usize::from(byte)]) {
+                    index
+                } else if tail.is_empty() {
+                    source.len()
+                } else {
+                    head.len() + find_ascii_tail(markers, tail)
+                }
+            }
+            Self::SkipRegex(regex) => find_regex(regex, source),
         }
     }
+}
+
+// Keep short spans in the caller. For long spans, check four bytes per loop
+// iteration and find the exact position only in the first matching group.
+#[inline(never)]
+fn find_ascii_tail(markers: &[bool; 256], source: &[u8]) -> usize {
+    let (groups, tail) = source.as_chunks::<4>();
+    for (index, &[a, b, c, d]) in groups.iter().enumerate() {
+        let matches = [a, b, c, d].map(|byte| markers[usize::from(byte)]);
+        if matches[0] | matches[1] | matches[2] | matches[3] {
+            return index * 4 + matches.into_iter().position(|matched| matched).unwrap();
+        }
+    }
+    groups.len() * 4
+        + tail
+            .iter()
+            .position(|&byte| markers[usize::from(byte)])
+            .unwrap_or(tail.len())
+}
+
+#[inline(never)]
+fn find_regex(regex: &Regex, source: &str) -> usize {
+    regex.find(source).map_or(0, |capture| capture.end())
 }
 
 /// Rule to skip pure text
@@ -72,10 +107,7 @@ impl InlineRule for TextScanner {
     const NAMES: &'static [&'static str] = &["text"];
 
     fn run(state: &mut InlineState<'_>) -> Option<(Option<NodeId>, usize)> {
-        let len = state
-            .markdown_it()
-            .inline
-            .text_length(&state.src, state.pos, state.pos_max);
+        let len = state.ruleset.text_scanner().find(state.remaining());
         if len == 0 {
             return None;
         }
@@ -85,18 +117,18 @@ impl InlineRule for TextScanner {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(in crate::parser::inline) struct AsciiMarkSet([u64; 2]);
+#[cfg(test)]
+mod tests {
+    use super::TextScannerImpl;
 
-impl AsciiMarkSet {
-    fn insert(&mut self, marker: char) {
-        debug_assert!(marker.is_ascii());
-        let byte = marker as u8;
-        self.0[(byte / 64) as usize] |= 1_u64 << (byte % 64);
-    }
+    #[test]
+    fn regex_compiles_each_marker_once() {
+        let TextScannerImpl::SkipRegex(regex) =
+            TextScannerImpl::compile(vec!['雪', '日', '%', '雪', '%'])
+        else {
+            panic!("expected the Unicode regex scanner");
+        };
 
-    #[inline]
-    fn contains(self, byte: u8) -> bool {
-        byte.is_ascii() && self.0[(byte / 64) as usize] & (1_u64 << (byte % 64)) != 0
+        assert_eq!(regex.as_str(), "^[^%日雪]+");
     }
 }

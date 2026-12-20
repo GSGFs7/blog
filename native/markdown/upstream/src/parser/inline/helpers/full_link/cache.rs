@@ -1,15 +1,86 @@
 //! Shared recognition cache, boundary keys, and plain-bracket index for full links.
 
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use super::config::InlineTargetFallback;
 use super::reference::LinkTarget;
 use crate::parser::inline::RuleSet;
+use crate::parser::inline::state::LinkContext;
+
+/// Fast non-cryptographic hasher for internal integer/tuple cache keys.
+///
+/// Only used for source-offset keys inside [`LinkScanCache`]; user-controlled
+/// string maps keep `RandomState` for HashDoS protection.
+#[derive(Default)]
+pub(super) struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.add(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            self.add(word);
+            bytes = &bytes[4..];
+        }
+        for &byte in bytes {
+            self.add(byte as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.add(i as u32 as u64);
+    }
+}
+
+pub(super) type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// Inherited and returned inline context tracked across link/label probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ProbeContext {
-    pub(super) link_level: i32,
+    pub(super) links: LinkContext,
     pub(super) special_scan_disabled: bool,
 }
 
@@ -133,7 +204,7 @@ pub(super) struct DepthCached<T> {
 
 #[derive(Debug)]
 struct PlainBrackets {
-    closes: HashMap<usize, (usize, usize)>,
+    closes: FastHashMap<usize, (usize, usize)>,
     /// Opening brackets before any syntax other than literal text.
     leading_openers: Vec<usize>,
     /// Number of leading openers whose labels failed at a recorded cutoff.
@@ -144,12 +215,12 @@ struct PlainBrackets {
 /// Recognition results and cutoff history shared over one inline source.
 #[derive(Debug, Default)]
 pub(crate) struct LinkScanCache {
-    pub(super) candidates: HashMap<CandidateKey, DepthCached<Outcome>>,
-    pub(super) labels: HashMap<LabelKey, DepthCached<LabelOutcome>>,
+    pub(super) candidates: FastHashMap<CandidateKey, DepthCached<Outcome>>,
+    pub(super) labels: FastHashMap<LabelKey, DepthCached<LabelOutcome>>,
     /// Failed boundaries remain failed after a nesting cutoff, including in
     /// later, shallower probes. Share them across depths rather than keeping
     /// one overlapping failed scan for every nesting budget.
-    pub(super) failed_labels: HashMap<LabelKey, LabelOutcome>,
+    pub(super) failed_labels: FastHashMap<LabelKey, LabelOutcome>,
     /// Earliest prefix that has already been scanned to the end of the source
     /// solely to preserve HTML side effects.
     forced_suffix_start: Option<usize>,
@@ -209,12 +280,12 @@ impl LinkScanCache {
                 .leading_openers
                 .get(plain.rejected_openers.checked_sub(1)?)?;
             (!key.enable_nested
-                && key.ctx.link_level == 0
+                && key.ctx.links == LinkContext::default()
                 && !key.ctx.special_scan_disabled
                 && key.end == plain.source_len
                 && (plain.leading_openers[0] + 1..=last + 1).contains(&key.start))
             .then_some(LabelOutcome::unclosed(ProbeContext {
-                link_level: 0,
+                links: LinkContext::default(),
                 special_scan_disabled: false,
             }))
         })
@@ -303,7 +374,7 @@ impl LinkScanCache {
 
 fn build_plain_brackets(source: &str, rules: &RuleSet) -> PlainBrackets {
     let mut open: Vec<(usize, usize, usize)> = Vec::new();
-    let mut closes = HashMap::new();
+    let mut closes = FastHashMap::default();
     for (index, byte) in source.bytes().enumerate() {
         match byte {
             b'[' => {
@@ -323,12 +394,7 @@ fn build_plain_brackets(source: &str, rules: &RuleSet) -> PlainBrackets {
     }
     // Save the positions only where avoiding probe sessions can
     // offset building another index.
-    let leading_openers = if source.len() >= 512
-        && rules
-            .checks
-            .iter()
-            .all(|rule| rule.marker != '\0' || rule.literal)
-    {
+    let leading_openers = if source.len() >= 512 && !rules.has_opaque_wildcard() {
         source
             .bytes()
             .enumerate()
@@ -359,18 +425,16 @@ pub(super) fn plain_source_supported(source: &str, rules: &RuleSet) -> bool {
     if !bytes.iter().all(|&byte| is_plain(byte)) {
         return false;
     }
-
-    let mut wildcard_rules = 0usize;
-    for rule in &rules.checks {
-        if rule.marker == '\0' {
-            wildcard_rules += 1;
-            continue;
-        }
-        if !matches!(rule.marker, '[' | ']' | '!') && source.contains(rule.marker) {
-            return false;
-        }
+    if rules.wildcard_count() > 1 {
+        return false;
     }
-    if wildcard_rules > 1 {
+
+    // `is_plain` already restricts the source to ASCII, so non-ASCII markers
+    // cannot occur here. Only `[`, `]` and `!` may have registered rules.
+    if bytes.iter().any(|&byte| {
+        let marker = char::from(byte);
+        !matches!(marker, '[' | ']' | '!') && rules.has_marker(marker)
+    }) {
         return false;
     }
 

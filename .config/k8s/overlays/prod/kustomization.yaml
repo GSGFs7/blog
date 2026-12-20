@@ -25,13 +25,13 @@ patches:
 images:
 - name: blog-app
   newName: registry.gsgfs.sh/blog-app
-  newTag: be407d318392aa038ceb3c659e03612e261e99a1
+  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
 - name: blog-backup
   newName: registry.gsgfs.sh/blog-backup
-  newTag: be407d318392aa038ceb3c659e03612e261e99a1
+  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
 - name: blog-model-downloader
   newName: registry.gsgfs.sh/blog-model-downloader
-  newTag: be407d318392aa038ceb3c659e03612e261e99a1
+  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
 - name: blog-pgbouncer
   newName: registry.gsgfs.sh/blog-pgbouncer
-  newTag: be407d318392aa038ceb3c659e03612e261e99a1
+  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464

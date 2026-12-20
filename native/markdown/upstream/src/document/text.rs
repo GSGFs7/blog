@@ -3,6 +3,8 @@
 use std::iter::FusedIterator;
 use std::str::CharIndices;
 
+use smallstr::SmallStr;
+
 use crate::document::{Document, Node, NodeId};
 
 /// Plain text AST node.
@@ -19,7 +21,7 @@ use crate::document::{Document, Node, NodeId};
 /// ```
 #[derive(Debug)]
 pub struct Text {
-    content: String,
+    content: SmallStr,
 }
 
 impl Text {
@@ -27,14 +29,38 @@ impl Text {
     #[inline]
     pub fn new(content: impl Into<String>) -> Self {
         Self {
-            content: content.into(),
+            content: SmallStr::from_string(content.into()),
         }
+    }
+
+    #[inline]
+    pub(crate) fn from_str(content: &str) -> Self {
+        Self {
+            content: SmallStr::from_str_slice(content),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_small(content: SmallStr) -> Self {
+        Self { content }
+    }
+
+    #[inline]
+    pub(crate) fn from_string_buffer(content: String) -> Self {
+        Self {
+            content: SmallStr::from_string(content),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.content.is_empty()
     }
 
     /// Borrow the decoded UTF-8 content without allocating.
     #[inline]
     pub fn as_str(&self) -> &str {
-        &self.content
+        self.content.as_str()
     }
 
     /// Replace the content while preserving source map, attributes, and extensions.
@@ -43,7 +69,12 @@ impl Text {
     /// for byte-range edits collected during traversal.
     #[inline]
     pub fn set_content(&mut self, content: impl Into<String>) {
-        self.content = content.into();
+        self.content = SmallStr::from_string(content.into());
+    }
+
+    #[inline]
+    pub(crate) fn content_mut(&mut self) -> &mut SmallStr {
+        &mut self.content
     }
 }
 
@@ -57,19 +88,6 @@ impl Document {
     pub fn text(&self, id: NodeId) -> Option<&str> {
         self.value::<Text>(id).map(|text| text.content.as_str())
     }
-
-    /// Obtain mutable owned content for a built-in [`Text`] node (may allocate).
-    ///
-    /// Prefer [`Document::text`] for reads and [`Text::set_content`] or
-    /// [`EditBatch`](crate::document::edit::EditBatch) for ordinary edits. Leaves `srcmap` unchanged.
-    ///
-    /// # Panics
-    /// Panics if the ID is invalid or stale. It must originate from this document.
-    #[inline]
-    #[track_caller]
-    pub fn materialize_text(&mut self, id: NodeId) -> Option<&mut String> {
-        self.value_mut::<Text>(id).map(|text| &mut text.content)
-    }
 }
 
 /// Escaped text AST node (backslash escapes and entities).
@@ -82,18 +100,40 @@ impl Document {
 /// ```
 #[derive(Debug)]
 pub struct TextSpecial {
-    content: String,
-    markup: String,
+    content: SmallStr,
+    markup: SmallStr,
     info: &'static str,
 }
 
 impl TextSpecial {
+    /// Create a [`TextSpecial`] whose `content` and `markup` share the same text.
+    ///
+    /// Short strings (`<= smallstr::INLINE_CAP`) are stored inline without
+    /// cloning the heap buffer.
+    #[inline]
+    pub(crate) fn from_same(text: String, info: &'static str) -> Self {
+        if text.len() <= smallstr::INLINE_CAP {
+            Self::from_strs(&text, &text, info)
+        } else {
+            Self::new(text.clone(), text, info)
+        }
+    }
+
     /// Create an escaped text payload from decoded `content`, original `markup`, and escape `info`.
     #[inline]
     pub fn new(content: impl Into<String>, markup: impl Into<String>, info: &'static str) -> Self {
         Self {
-            content: content.into(),
-            markup: markup.into(),
+            content: SmallStr::from_string(content.into()),
+            markup: SmallStr::from_string(markup.into()),
+            info,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_strs(content: &str, markup: &str, info: &'static str) -> Self {
+        Self {
+            content: SmallStr::from_str_slice(content),
+            markup: SmallStr::from_str_slice(markup),
             info,
         }
     }
@@ -101,13 +141,13 @@ impl TextSpecial {
     /// Borrow the decoded content. This never allocates.
     #[inline]
     pub fn content(&self) -> &str {
-        &self.content
+        self.content.as_str()
     }
 
     /// Borrow the original markup that produced this node.
     #[inline]
     pub fn markup(&self) -> &str {
-        &self.markup
+        self.markup.as_str()
     }
 
     /// The kind of escape that produced this node.
@@ -121,7 +161,7 @@ impl TextSpecial {
     /// The node's source map, attributes, and extensions are left unchanged.
     #[inline]
     pub fn set_content(&mut self, content: impl Into<String>) {
-        self.content = content.into();
+        self.content = SmallStr::from_string(content.into());
     }
 }
 

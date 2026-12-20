@@ -54,7 +54,7 @@ impl NodeData {
                 .downcast_mut::<Option<Text>>()
                 .and_then(Option::take)
                 .expect("checked Text TypeId");
-            let state = if text.as_str().is_empty() {
+            let state = if text.is_empty() {
                 FragmentState::EmptyOrEditedText
             } else {
                 FragmentState::NonEmptyText
@@ -98,6 +98,14 @@ impl NodeData {
         match &self.storage {
             NodeStorage::Text(_) => type_name::<Text>(),
             NodeStorage::Boxed(_, value) => value.as_ref().type_name(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn as_text(&self) -> Option<&Text> {
+        match &self.storage {
+            NodeStorage::Text(text) => Some(text),
+            NodeStorage::Boxed(..) => None,
         }
     }
 

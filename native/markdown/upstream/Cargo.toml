@@ -1,6 +1,6 @@
 [package]
 name = "markdown-it-rs"
-version = "0.7.0"
+version = "1.0.0-rc.1"
 authors = ["Alex Kocharin <alex@kocharin.ru>", "GSGFs7"]
 description = "Rust port of popular markdown-it.js library. Forked from markdown-it-rust/markdown-it"
 documentation = "https://docs.rs/markdown-it-rs"
@@ -10,8 +10,10 @@ license = "MIT"
 categories = ["text-processing", "parsing"]
 edition = "2024"
 exclude = [
+    ".cargo/",
     ".github/",
     "demo/",
+    "examples/gpui-preview/",
     "rustfmt.toml",
     "tests/differential/",
     "tests/fixtures/deno.lock",
@@ -46,6 +48,7 @@ test = false
 members = [
     "crates/markdown-it-rs-linkify",
     "crates/markdown-it-rs-rst",
+    "crates/markdown-it-rs-smallstr",
     "crates/markdown-it-rs-url",
     "bindings/kotlin",
     "bindings/python",
@@ -54,7 +57,7 @@ members = [
 ]
 # The legacy markdown-it 0.6 has a vulnerability dependency
 # Make it out of the work space
-exclude = ["benchmarks"]
+exclude = ["benchmarks", "examples/gpui-preview"]
 
 [profile.release.package."markdown-it-rs-wasm"]
 opt-level = "s"
@@ -70,11 +73,12 @@ syntect = ["dep:syntect", "dep:two-face"]
 clap = { version = ">= 4.5.0, < 5", optional = true }
 downcast-rs = ">= 2.0.0, < 3"
 entities = ">= 1.0.0, < 2"
-linkify = { package = "markdown-it-rs-linkify", version = "0.1.0", path = "crates/markdown-it-rs-linkify", optional = true }
 katex-rs = { version = ">= 0.4.0, < 0.5", optional = true }
+linkify = { package = "markdown-it-rs-linkify", version = "0.1.0", path = "crates/markdown-it-rs-linkify", optional = true }
 memchr = ">= 2.6.0, < 3"
-mdurl = { package = "markdown-it-rs-url", version = "0.1.0", path = "crates/markdown-it-rs-url" }
+mdurl = { package = "markdown-it-rs-url", version = "0.2.0", path = "crates/markdown-it-rs-url" }
 regex = ">= 1.10.0, < 2"
+smallstr = { package = "markdown-it-rs-smallstr", version = "0.1.0", path = "crates/markdown-it-rs-smallstr" }
 stacker = ">= 0.1.21, < 0.2"
 syntect = { version = ">= 5.3.0, < 6", optional = true, default-features = false, features = [
     "regex-fancy",
@@ -83,9 +87,13 @@ syntect = { version = ">= 5.3.0, < 6", optional = true, default-features = false
 unicode-general-category = ">= 1.0.0, < 2"
 two-face = { version = ">= 0.5.0, < 0.6", optional = true, default-features = false, features = ["syntect-fancy"] }
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tarpaulin_include)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tarpaulin_include)', 'cfg(docsrs)'] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"

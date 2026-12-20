@@ -16,16 +16,15 @@
 //! );
 //! ```
 
-// TODO: refactor this
-
+use std::any::TypeId;
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::ops::Range;
 
-use linkify::{LinkKind, Linkify};
+use linkify::{Link, LinkKind, Linkify};
 
 use crate::MarkdownIt;
-use crate::document::{Document, NodeId, StructuralEvent, Text, TextSpecial};
+use crate::document::{Document, NodeId, Text, TextSpecial};
 use crate::links::{LinkFormatter, prepare_link_destination};
 use crate::parser::core::{CoreRule, CoreState};
 use crate::parser::inline::{InlineParserRule, InlineRule, InlineState};
@@ -46,12 +45,26 @@ impl LinkValue for Linkified {
 }
 
 /// Configuration for [`add_with_options`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LinkifyOptions {
     /// Recognize URLs without an explicit scheme, such as `example.org`.
     ///
     /// Disabled by default to match `linkify-it` 6.
     pub fuzzy_links: bool,
+}
+
+impl LinkifyOptions {
+    /// Create default linkification options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set whether to recognize URLs without an explicit scheme.
+    pub fn with_fuzzy_links(mut self, fuzzy_links: bool) -> Self {
+        self.fuzzy_links = fuzzy_links;
+        self
+    }
 }
 
 /// Register linkification with [`LinkifyOptions::default`].
@@ -84,19 +97,15 @@ impl CoreRule for LinkifyRule {
 
     fn run(&self, state: &mut CoreState<'_>) {
         let document = &mut *state.document;
-        let ranges = document
+        let Some(LinkifyRanges(ranges)) = document
             .node_mut(document.root())
             .ext_mut()
             .remove::<LinkifyRanges>()
-            .unwrap_or_default();
-        let fuzzy = state
-            .md
-            .ext
-            .get::<LinkifyOptions>()
-            .copied()
-            .unwrap_or_default()
-            .fuzzy_links;
-        for roots in ranges.0 {
+        else {
+            return;
+        };
+        let fuzzy = fuzzy_links(state.md);
+        for roots in ranges {
             let roots: Vec<_> = roots
                 .into_iter()
                 .filter(|&id| {
@@ -105,6 +114,9 @@ impl CoreRule for LinkifyRule {
                         .is_some_and(|node| node.parent().is_some())
                 })
                 .collect();
+            if roots.is_empty() {
+                continue;
+            }
             let events = collect_linkify_events(document, &roots);
             let replacements = collect_linkify_replacements(
                 document,
@@ -117,19 +129,39 @@ impl CoreRule for LinkifyRule {
     }
 }
 
+/// Shared by all subranges of one inline source. Keep the detector's byte offsets.
 #[derive(Debug)]
-struct LinkifyPositions(Vec<LinkifyPosition>);
+struct LinkifyPositions(Vec<Link>);
+
+impl LinkifyPositions {
+    fn containing(&self, pos: usize) -> Option<Link> {
+        // Detected links are disjoint and ordered by source offset.
+        let index = self.0.partition_point(|link| link.end() <= pos);
+        self.0.get(index).copied().filter(|link| link.start() < pos)
+    }
+}
 
 /// Ranges awaiting linkification, in completion order (children before parents).
 /// Stored on the document root to keep internal markers out of the AST.
 #[derive(Debug, Default)]
 struct LinkifyRanges(Vec<Vec<NodeId>>);
 
+/// Each session needs its own finish callback, even when it shares positions.
 #[derive(Debug)]
 struct DeferredLinkify;
 
+/// ZST marker cached in `InlineState::inline_ext` when the active session
+/// window has no `@` or `//` in non-fuzzy mode, avoiding repeated scans and
+/// lazy `ScanLimitCache` allocations.
+#[derive(Debug)]
+struct NoLinkifyCandidates;
+
 fn defer_linkify(state: &mut InlineState<'_>) {
-    if state.inline_ext.contains::<DeferredLinkify>() {
+    use crate::parser::inline::helpers::full_link::MarkdownLinkLabel;
+
+    if state.inline_ext.contains::<DeferredLinkify>()
+        || state.inline_ext.contains::<MarkdownLinkLabel>()
+    {
         return;
     }
     state.inline_ext.insert(DeferredLinkify);
@@ -154,37 +186,36 @@ fn collect_linkify_events(document: &Document, roots: &[NodeId]) -> Vec<(NodeId,
     use crate::plugins::html::html_inline::HtmlInline;
 
     let mut events = Vec::new();
-    let mut protected_depth = 0;
-    for &root in roots {
-        for event in document.events(root) {
-            let node = event.node();
-            let protected = node.is::<CodeInline>()
-                || node.is::<Link>()
-                || node.is::<Autolink>()
-                || node.is::<Linkified>()
-                || node.is::<Image>();
-            match event {
-                StructuralEvent::Enter(_) if protected => protected_depth += 1,
-                StructuralEvent::Exit(_) if protected => protected_depth -= 1,
-                StructuralEvent::Leaf(_) if protected_depth == 0 && !protected => {
-                    if let Some(html) = node.cast::<HtmlInline>() {
-                        events.push((node.id(), anchor_delta(html.as_str())));
-                    } else {
-                        events.push((node.id(), 0));
-                    }
-                }
-                StructuralEvent::Enter(_) | StructuralEvent::Exit(_) if protected_depth == 0 => {
-                    events.push((node.id(), 0));
-                }
-                _ => {}
+    document.walk_pruned(
+        roots,
+        &mut events,
+        |events, node| {
+            let kind = node.type_id();
+            if kind == TypeId::of::<CodeInline>()
+                || kind == TypeId::of::<Link>()
+                || kind == TypeId::of::<Autolink>()
+                || kind == TypeId::of::<Linkified>()
+                || kind == TypeId::of::<Image>()
+            {
+                return false;
             }
-        }
-    }
+            let delta = if node.children().is_empty() {
+                node.cast::<HtmlInline>()
+                    .map_or(0, |html| anchor_delta(html.as_str()))
+            } else {
+                0
+            };
+            events.push((node.id(), delta));
+            true
+        },
+        // Mark both sides of a container to preserve adjacency across inline boundaries.
+        |events, node| events.push((node.id(), 0)),
+    );
 
     events
 }
 
-type LinkifyReplacements = HashMap<Option<NodeId>, HashMap<NodeId, Vec<NodeId>>>;
+type LinkifyReplacements = HashMap<NodeId, HashMap<NodeId, Vec<NodeId>>>;
 
 fn collect_linkify_replacements(
     document: &mut Document,
@@ -207,11 +238,8 @@ fn collect_linkify_replacements(
         }
 
         let previous = index.checked_sub(1).map(|index| events[index].0);
-        if let Some(nodes) = linkify_text_node(document, id, previous, formatter, fuzzy) {
-            replacements
-                .entry(document.parent(id))
-                .or_default()
-                .insert(id, nodes);
+        if let Some((parent, nodes)) = linkify_text_node(document, id, previous, formatter, fuzzy) {
+            replacements.entry(parent).or_default().insert(id, nodes);
         }
     }
     replacements
@@ -223,18 +251,16 @@ fn linkify_text_node(
     previous: Option<NodeId>,
     formatter: &dyn LinkFormatter,
     fuzzy: bool,
-) -> Option<Vec<NodeId>> {
-    let text = document.node(id).cast::<Text>()?;
+) -> Option<(NodeId, Vec<NodeId>)> {
+    let node = document.node(id);
+    let text = node.cast::<Text>()?;
 
-    if !fuzzy && !text.as_str().contains([':', '@', '/']) {
-        return None;
-    }
-
-    let links = Linkify::new().links_with_fuzzy(text.as_str(), fuzzy);
+    let links = scan_positions(text.as_str(), fuzzy);
     if links.is_empty() {
         return None;
     }
 
+    let parent = node.parent()?;
     let content = text.as_str().to_owned();
     let preceded_by_special = previous.is_some_and(|id| document.node(id).is::<TextSpecial>());
     let mut nodes = Vec::new();
@@ -257,7 +283,7 @@ fn linkify_text_node(
         };
 
         if found.start() > end {
-            let node = document.create_node(Text::new(content[end..found.start()].to_owned()));
+            let node = document.create_node(Text::from_str(&content[end..found.start()]));
             nodes.push(node);
         }
 
@@ -278,19 +304,17 @@ fn linkify_text_node(
     }
 
     if end < content.len() {
-        let node = document.create_node(Text::new(content[end..].to_owned()));
+        let node = document.create_node(Text::from_str(&content[end..]));
         nodes.push(node);
     }
-    Some(nodes)
+    Some((parent, nodes))
 }
 
 fn apply_linkify_replacements(document: &mut Document, replacements: LinkifyReplacements) {
     for (parent, replacements) in replacements {
-        if let Some(parent) = parent {
-            document.rewrite_children(parent, |document, children| {
-                rebuild_linkified_children(document, children, replacements);
-            });
-        }
+        document.rewrite_children(parent, |document, children| {
+            rebuild_linkified_children(document, children, replacements);
+        });
     }
 }
 
@@ -315,15 +339,15 @@ fn rebuild_linkified_children(
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LinkifyEnabled {
+struct LinkifyState {
     postprocess: bool,
+    fuzzy_links: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LinkifyPosition {
-    start: usize,
-    end: usize,
-    email: bool,
+fn fuzzy_links(md: &MarkdownIt) -> bool {
+    md.ext
+        .get::<LinkifyOptions>()
+        .is_some_and(|options| options.fuzzy_links)
 }
 
 #[doc(hidden)]
@@ -333,33 +357,25 @@ impl CoreRule for LinkifyPrescan {
     const NAMES: &'static [&'static str] = &["linkify_prescan"];
 
     fn run(&self, state: &mut CoreState<'_>) {
-        // Gate inline scanners; positions are cached per inline source.
-        let postprocess = state.md.has_rule::<LinkifyRule>();
-        state.root_ext_mut().insert(LinkifyEnabled { postprocess });
+        let config = LinkifyState {
+            postprocess: state.md.has_rule::<LinkifyRule>(),
+            fuzzy_links: fuzzy_links(state.md),
+        };
+        state.root_ext_mut().insert(config);
     }
 }
 
-fn scan_positions(source: &str, md: &MarkdownIt) -> Vec<LinkifyPosition> {
-    let fuzzy_links = md
-        .ext
-        .get::<LinkifyOptions>()
-        .copied()
-        .unwrap_or_default()
-        .fuzzy_links;
-    // Every supported link form needs one of these bytes. Check each inline
-    // source because core rules may synthesize new content.
-    if !fuzzy_links && memchr::memchr3(b':', b'@', b'/', source.as_bytes()).is_none() {
+/// Non-fuzzy URLs require `//` and email addresses (including `mailto:`) require `@`.
+fn has_non_fuzzy_candidate(source: &str) -> bool {
+    source.contains('@') || source.contains("//")
+}
+
+fn scan_positions(source: &str, fuzzy_links: bool) -> Vec<Link> {
+    // Check each inline source because core rules may synthesize new content.
+    if !fuzzy_links && !has_non_fuzzy_candidate(source) {
         return Vec::new();
     }
-    Linkify::new()
-        .links_with_fuzzy(source, fuzzy_links)
-        .into_iter()
-        .map(|link| LinkifyPosition {
-            start: link.start(),
-            end: link.end(),
-            email: link.kind() == LinkKind::Email,
-        })
-        .collect()
+    Linkify::new().links_with_fuzzy(source, fuzzy_links)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -373,11 +389,13 @@ enum LinkifyMode {
 }
 
 impl LinkifyMode {
-    fn accepts(self, position: LinkifyPosition) -> bool {
-        match self {
-            Self::Email => position.email,
-            Self::Scheme | Self::Fuzzy => !position.email,
-        }
+    fn can_run_inline(self, state: &InlineState<'_>, config: &LinkifyState) -> bool {
+        state.links.link_level <= 0
+            && match self {
+                Self::Scheme => state.remaining().starts_with("://"),
+                Self::Fuzzy => config.fuzzy_links,
+                Self::Email => false,
+            }
     }
 
     fn injected_prefix(self, url: &str) -> Option<&'static str> {
@@ -440,19 +458,6 @@ impl InlineRule for LinkifyEmailScanner {
 
 // --- runner ---
 
-#[derive(Debug, Clone, Copy)]
-struct CandidateRange {
-    start: usize,
-    end: usize,
-    rewind: usize,
-}
-
-impl CandidateRange {
-    fn len(self) -> usize {
-        self.end - self.start
-    }
-}
-
 struct PreparedLink {
     href: String,
     label: String,
@@ -484,91 +489,61 @@ fn prepare_link(
     Some(PreparedLink { href, label })
 }
 
-struct CandidateInput<'a> {
-    src: &'a str,
-    pos: usize,
-    pos_max: usize,
-    trailing: &'a str,
-    source_start: usize,
-    positions: &'a [LinkifyPosition],
-}
-
-fn scan_candidate(input: CandidateInput<'_>, mode: LinkifyMode) -> Option<CandidateRange> {
-    let trailing = input.trailing;
-    let (rewind, length) = if matches!(mode, LinkifyMode::Scheme) {
-        if !input.src[input.pos..input.pos_max].starts_with("://") {
-            return None;
-        }
-
-        let rewind = find_scheme_len(input.src, input.pos, trailing.len())?;
-        // Scheme match skips the prescan's boundary rule, so `//https://` still links.
-        let found = Linkify::new().match_at_start(&input.src[input.pos - rewind..input.pos_max])?;
-        (rewind, found.end())
-    } else {
-        let start = input.source_start;
-        // https://example.com
-        // ^    ^            ^
-        // |    |            |
-        // start colon      end
-        // find which interval the colon is in
-        let found_idx = input
-            .positions
-            .binary_search_by(|x| {
-                if x.start >= start {
-                    Ordering::Greater
-                } else if x.end <= start {
-                    Ordering::Less
-                } else {
-                    Ordering::Equal
+fn scan_candidate(
+    state: &InlineState<'_>,
+    mode: LinkifyMode,
+    detected: Option<Link>,
+) -> Option<Range<usize>> {
+    let pos = state.pos;
+    let trailing = state.trailing_text();
+    let range = match mode {
+        LinkifyMode::Scheme => {
+            debug_assert!(state.remaining().starts_with("://"));
+            let start = pos - find_scheme_len(&state.src, pos, trailing.len())?;
+            // Reuse an exact scheme match only for the same source window.
+            // A child may end inside the URL, and the prescan can miss
+            // schemes after a failed protocol-relative prefix (//https://).
+            let url = match detected {
+                Some(link)
+                    if link.start() == start
+                        && link.kind() == LinkKind::Url
+                        && state.pos_max == state.src.len() =>
+                {
+                    link.as_str(&state.src)
                 }
-            })
-            .ok()?;
-        let found = input.positions[found_idx];
-        if !mode.accepts(found) {
-            return None;
+                _ => {
+                    let source = &state.src[start..state.pos_max];
+                    Linkify::new().match_at_start(source)?.as_str(source)
+                }
+            };
+            // Leave trailing asterisks for emphasis.
+            start..start + url.trim_end_matches('*').len()
         }
-
-        let rewind = start - found.start;
-        if rewind > trailing.len() {
-            return None;
+        LinkifyMode::Fuzzy => {
+            let link = detected?;
+            if link.kind() == LinkKind::Email || link.end() > state.pos_max {
+                return None;
+            }
+            let url = link.as_str(&state.src);
+            // Protocol-relative links wait for emphasis cleanup.
+            if url.starts_with("//") || url.contains("://") {
+                return None;
+            }
+            link.start()..link.end()
         }
-
-        (rewind, found.end - found.start)
+        // A later closing HTML anchor may protect this email.
+        LinkifyMode::Email => return None,
     };
 
-    // \https://example.com
-    // this should keep text.
-    if trailing[..trailing.len() - rewind].ends_with('\\') {
+    let rewind = pos - range.start;
+    if rewind > trailing.len() || trailing[..trailing.len() - rewind].ends_with('\\') {
         return None;
     }
-
     debug_assert_eq!(
         &trailing[trailing.len() - rewind..],
-        &input.src[input.pos - rewind..input.pos]
+        &state.src[range.start..pos]
     );
-
-    let mut candidate = CandidateRange {
-        start: input.pos - rewind,
-        end: input.pos - rewind + length,
-        rewind,
-    };
-    // markdown-it's inline linkifier leaves trailing asterisks for emphasis.
-    // The detector itself must retain them: they are valid URL path content.
-    if matches!(mode, LinkifyMode::Scheme) {
-        while candidate.end > candidate.start && input.src.as_bytes()[candidate.end - 1] == b'*' {
-            candidate.end -= 1;
-        }
-    }
-    if candidate.end > input.pos_max {
-        return None;
-    }
-
-    let url = &input.src[candidate.start..candidate.end];
-    if matches!(mode, LinkifyMode::Fuzzy) && url.contains("://") {
-        return None;
-    }
-
-    Some(candidate)
+    Some(range)
 }
 
 fn create_linkified(
@@ -576,7 +551,7 @@ fn create_linkified(
     link: PreparedLink,
     #[cfg(feature = "sourcemap")] map: Option<crate::common::sourcemap::SourcePos>,
 ) -> NodeId {
-    let inner = document.create_node(TextSpecial::new(link.label.clone(), link.label, "autolink"));
+    let inner = document.create_node(TextSpecial::from_same(link.label, "autolink"));
 
     #[cfg(feature = "sourcemap")]
     document.node_mut(inner).set_srcmap(map);
@@ -590,79 +565,70 @@ fn run_candidate(
     state: &mut InlineState<'_>,
     mode: LinkifyMode,
 ) -> Option<(Option<NodeId>, usize)> {
-    // Require the prescan gate; positions are local to this source.
-    let postprocess = state.root_ext?.get::<LinkifyEnabled>()?.postprocess;
-    if state.link_level > 0
-        && (!postprocess
-            || state
-                .inline_ext
-                .contains::<crate::parser::inline::helpers::full_link::MarkdownLinkLabel>())
+    use crate::parser::inline::helpers::full_link::MarkdownLinkLabel;
+
+    if state.inline_ext.contains::<NoLinkifyCandidates>() {
+        return None;
+    }
+
+    let config = state.root_ext?.get::<LinkifyState>()?;
+    let inline = mode.can_run_inline(state, config);
+    if !inline
+        && (!config.postprocess
+            || state.inline_ext.contains::<DeferredLinkify>()
+            || state.inline_ext.contains::<MarkdownLinkLabel>())
     {
         return None;
     }
 
     let scheme = matches!(mode, LinkifyMode::Scheme);
-    let (has_candidates, candidate) = {
+    let detected = if scheme && !config.postprocess {
+        None
+    } else {
+        let needs_preflight = !config.fuzzy_links
+            && !state
+                .shared_ext_if_init()
+                .is_some_and(|ext| ext.contains::<LinkifyPositions>());
+        if needs_preflight {
+            let window = &state.src[state.pos_min..state.pos_max];
+            #[cfg(test)]
+            tests::PREFLIGHTS.set(tests::PREFLIGHTS.get() + 1);
+            if !has_non_fuzzy_candidate(window) {
+                state.inline_ext.insert(NoLinkifyCandidates);
+                return None;
+            }
+        }
         let mut cache = state.shared_ext();
-        // Scheme matching ignores prescan boundaries and needs no source-wide
-        // positions when there is no core pass.
-        let positions = if scheme && !postprocess {
-            &[][..]
-        } else {
-            cache
-                .get_or_insert_with(|| {
-                    LinkifyPositions(scan_positions(&state.src, state.markdown_it()))
-                })
-                .0
-                .as_slice()
-        };
-        if !scheme && positions.is_empty() {
+        let positions = cache.get_or_insert_with(|| {
+            #[cfg(test)]
+            tests::INLINE_SCANS.set(tests::INLINE_SCANS.get() + 1);
+            LinkifyPositions(scan_positions(&state.src, config.fuzzy_links))
+        });
+        if positions.0.is_empty() && (!scheme || !inline) {
             return None;
         }
-        let has_candidates = !positions.is_empty();
-        let candidate = if state.link_level > 0 {
-            None
+        let defer = config.postprocess && !positions.0.is_empty();
+        let detected = if inline {
+            positions.containing(state.pos)
         } else {
-            scan_candidate(
-                CandidateInput {
-                    src: &state.src,
-                    pos: state.pos,
-                    pos_max: state.pos_max,
-                    trailing: state.trailing_text(),
-                    source_start: state.pos,
-                    positions,
-                },
-                mode,
-            )
+            None
         };
-        (has_candidates, candidate)
+        drop(cache);
+        // Even a failed match may need a retry after raw HTML anchors.
+        if defer {
+            defer_linkify(state);
+        }
+        if !inline {
+            return None;
+        }
+        detected
     };
-
-    // Decide from the prescan even if this cursor did not match; core may
-    // retry text hidden by raw HTML anchors.
-    if postprocess
-        && has_candidates
-        && !state
-            .inline_ext
-            .contains::<crate::parser::inline::helpers::full_link::MarkdownLinkLabel>()
-    {
-        defer_linkify(state);
-    }
-    let candidate = candidate?;
-
-    // Emails are only linked by the core pass; a later `</a>` may still
-    // protect this text.
-    if matches!(mode, LinkifyMode::Email) {
-        return None;
-    }
-
-    let raw = &state.src[candidate.start..candidate.end];
-    if matches!(mode, LinkifyMode::Fuzzy) && raw.starts_with("//") {
-        // Defer until after emphasis cleanup.
-        return None;
-    }
-
-    let link = prepare_link(state.markdown_it().link_formatter.as_ref(), mode, raw)?;
+    let candidate = scan_candidate(state, mode, detected)?;
+    let link = prepare_link(
+        state.markdown_it().link_formatter.as_ref(),
+        mode,
+        &state.src[candidate.clone()],
+    )?;
 
     #[cfg(feature = "sourcemap")]
     let srcmap = state.get_map(candidate.start, candidate.end);
@@ -672,8 +638,8 @@ fn run_candidate(
         #[cfg(feature = "sourcemap")]
         srcmap,
     );
-    state.pop_trailing_text(candidate.rewind);
-    state.pos -= candidate.rewind;
+    state.pop_trailing_text(state.pos - candidate.start);
+    state.pos = candidate.start;
 
     Some((Some(node), candidate.len()))
 }

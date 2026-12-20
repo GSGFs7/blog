@@ -3,6 +3,41 @@ use std::borrow::Cow;
 use crate::host::normalize_host;
 use crate::parse::ParsedUrl;
 use crate::percent::encode_url;
+use crate::urlencode::AsciiSet;
+
+const FAST_PATH_CHARS: AsciiSet = {
+    let mut set = AsciiSet::empty()
+        .add(b'-')
+        .add(b'.')
+        .add(b'_')
+        .add(b'~')
+        .add(b'/')
+        .add(b'#')
+        .add(b'?')
+        .add(b'=')
+        .add(b'&')
+        .add(b'+')
+        .add(b',')
+        .add(b'@')
+        .add(b'(')
+        .add(b')');
+    let mut byte = b'0';
+    while byte <= b'9' {
+        set = set.add(byte);
+        byte += 1;
+    }
+    let mut byte = b'A';
+    while byte <= b'Z' {
+        set = set.add(byte);
+        byte += 1;
+    }
+    let mut byte = b'a';
+    while byte <= b'z' {
+        set = set.add(byte);
+        byte += 1;
+    }
+    set
+};
 
 pub fn format_url_for_computers(input: &str) -> String {
     if is_known_unchanged(input) {
@@ -14,35 +49,84 @@ pub fn format_url_for_computers(input: &str) -> String {
 /// Recognize a deliberately narrow subset whose parse/encode/format round trip
 /// is an identity. Everything else keeps the complete mdurl-compatible path.
 fn is_known_unchanged(input: &str) -> bool {
-    let path = if let Some(rest) = input
+    let (path, allow_leading_colon) = if let Some(rest) = input
         .strip_prefix("https://")
         .or_else(|| input.strip_prefix("http://"))
     {
-        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        if host.is_empty()
-            || host.len() > 255
-            || !host.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            })
-        {
+        let bytes = rest.as_bytes();
+        let mut pos = 0;
+        let mut label_len = 0;
+        while pos < bytes.len() {
+            let byte = bytes[pos];
+            if matches!(byte, b'/' | b'?' | b'#') {
+                break;
+            }
+            if byte == b'.' {
+                if label_len == 0 {
+                    return false;
+                }
+                label_len = 0;
+            } else if byte.is_ascii_alphanumeric() || byte == b'-' {
+                label_len += 1;
+                if label_len > 63 {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            pos += 1;
+        }
+        if pos == 0 || label_len == 0 || pos > 255 {
             return false;
         }
-        path
+        let path = if pos < bytes.len() {
+            &bytes[pos + 1..]
+        } else {
+            &[]
+        };
+        (path, true)
     } else {
         // A protocol-relative URL needs authority parsing, even if all its
         // characters happen to be in the relative-path alphabet below.
         if input.starts_with("//") {
             return false;
         }
-        input
+        (input.as_bytes(), false)
     };
-    path.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
-    })
+    // All FAST_PATH_CHARS, valid `%XX`, and non-scheme `:` round-trip unchanged.
+    is_known_unchanged_path(path, allow_leading_colon)
+}
+
+#[inline]
+fn is_scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+}
+
+fn is_known_unchanged_path(bytes: &[u8], mut allow_colon: bool) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if FAST_PATH_CHARS.contains(byte) {
+            i += 1;
+        } else if byte == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            i += 3;
+        } else if byte == b':' {
+            if !allow_colon {
+                if i > 0 && bytes[..i].iter().all(|&b| is_scheme_byte(b)) {
+                    return false;
+                }
+                allow_colon = true;
+            }
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 fn format_url_for_computers_general(input: &str) -> String {
@@ -78,7 +162,33 @@ mod tests {
 
     #[test]
     fn identity_fast_path_matches_general_normalization() {
-        for path in ["", "image.png", "/a/b", "../a-_.~", "a//b"] {
+        for path in [
+            "",
+            "image.png",
+            "/a/b",
+            "../a-_.~",
+            "a//b",
+            "#",
+            "#intro",
+            "doc.md#section-1",
+            "/a#b#c",
+            "?a=b",
+            "badge.svg?style=flat&branch=main#status",
+            "a#b?c=d",
+            "file?a=&b==c",
+            "wiki/Rust_(programming_language)",
+            "@scope/pkg?q=a+b,c",
+            "/a%20b",
+            "/a?x=%ff&y=%2F%3A",
+            "/a#bad%20fragment",
+            ":leading-colon",
+            "/wiki/Category:Rust",
+            "#section:1",
+            "?q=proj:prometheus",
+            "a_b:c",
+            "a%20b:c",
+            ":license-Apache%202-blue.svg",
+        ] {
             assert!(is_known_unchanged(path), "{path}");
             assert_eq!(
                 format_url_for_computers(path),
@@ -97,8 +207,17 @@ mod tests {
                 );
             }
         }
-        for url in ["http://example.test", "https://example.test"] {
-            assert!(is_known_unchanged(url));
+        for url in [
+            "http://example.test",
+            "https://example.test",
+            "https://example.test?a=b&c=d+e",
+            "https://example.test#intro",
+            "https://example.test?a=b#intro",
+            "https://img.shields.io/endpoint?url=https://clomonitor.io/api/projects/cncf/prometheus/badge",
+            "https://img.shields.io/:license-Apache%202-blue.svg",
+            "https://search.maven.org/search?q=g:org.apache.spark",
+        ] {
+            assert!(is_known_unchanged(url), "{url}");
             assert_eq!(
                 format_url_for_computers(url),
                 format_url_for_computers_general(url)
@@ -114,6 +233,8 @@ mod tests {
             "https://",
             "https:///a",
             "https://a..b/",
+            "https://.a/",
+            "https://a./",
             "https://a:/",
             "https://a:80/",
             "https://@a/",
@@ -124,13 +245,18 @@ mod tests {
             "mailto:x@a",
             "javascript:alert(1)",
             "data:image/png;x",
+            "a:b",
+            "a+b.c-d:e",
             "https://クロ.com/a",
             "/a b",
-            "/a%20b",
             "/a%",
+            "/a%2",
+            "/a%2g",
+            "/a%%20",
+            "/a%20%",
             "/a\\b",
-            "/a?b=c",
-            "/a#b",
+            "/a?b=c d",
+            "/a#雪",
             "/雪",
             " https://a/",
             "https://a/\n",
@@ -148,7 +274,12 @@ mod tests {
         // public function must still agree with the complete implementation.
         for byte in 0u8..=127 {
             inputs.push(format!("https://a{}b/path", byte as char));
+            inputs.push(format!("https://a?{}", byte as char));
+            inputs.push(format!("https://a#{}", byte as char));
+            inputs.push(format!("a{}b", byte as char));
             inputs.push(format!("/a{}b", byte as char));
+            inputs.push(format!("https://a/b?q={}#x", byte as char));
+            inputs.push(format!("a#b{}c", byte as char));
         }
         for input in inputs {
             assert_eq!(
@@ -165,6 +296,13 @@ mod tests {
             format_url_for_computers(&url),
             format_url_for_computers_general(&url)
         );
+    }
+
+    #[test]
+    fn repeated_colons_in_relative_path_stay_linear() {
+        let input = format!("{}_{}", "a".repeat(32_768), ":".repeat(32_768));
+        assert!(is_known_unchanged(&input));
+        assert_eq!(format_url_for_computers(&input), input);
     }
 
     #[test]

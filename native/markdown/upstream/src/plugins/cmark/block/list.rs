@@ -15,9 +15,10 @@ use crate::render::{
     NodeRenderer,
     PlainTextBlockRenderer,
     RenderContext,
-    write_html_attrs_with,
+    U64Buf,
     write_html_close,
     write_html_open,
+    write_html_open_with,
 };
 
 #[derive(Debug)]
@@ -41,38 +42,16 @@ impl NodeRenderer<OrderedList> for OrderedListRenderer {
             return;
         }
 
-        let mut buf = [0u8; 10];
-        let start_str = format_u32_stack(list.start, &mut buf);
+        let mut buf = U64Buf::new();
+        let start_str = buf.format(u64::from(list.start));
         context.cr(output);
-        let attrs = node.attrs();
-        if attrs.is_empty() {
-            output.write_str("<ol start=\"");
-            output.write_str(start_str);
-            output.write_str("\">");
-        } else {
-            output.write_str("<ol");
-            write_html_attrs_with(output, attrs, &[("start", start_str)]);
-            output.write_char('>');
-        }
+        write_html_open_with(output, "ol", node.attrs(), [("start", start_str)]);
         context.cr(output);
         context.render_children(node.id(), output);
         context.cr(output);
         write_html_close(output, "ol");
         context.cr(output);
     }
-}
-
-fn format_u32_stack(mut value: u32, buf: &mut [u8; 10]) -> &str {
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[pos..]).expect("ASCII decimal digits are valid UTF-8")
 }
 
 #[derive(Debug)]
@@ -230,6 +209,24 @@ impl ListScanner {
     }
 
     fn mark_tight_paragraphs(document: &mut Document, item: NodeId) {
+        let children = document.children(item);
+        if children.len() == 1 {
+            let only = children[0];
+            if document.node(only).is::<Paragraph>() {
+                let _ = document.take_children_inline(item);
+                let inner = document.take_children_inline(only);
+                document.discard_node(only);
+                document.attach_children(item, inner);
+            }
+            return;
+        }
+        if !children
+            .iter()
+            .any(|&child| document.node(child).is::<Paragraph>())
+        {
+            return;
+        }
+
         document.rewrite_children(item, |document, nodes| {
             let mut index = 0;
             let mut after_paragraph = false;
@@ -237,9 +234,9 @@ impl ListScanner {
                 let node = nodes[index];
                 let block = document.node(node);
                 if block.is::<Paragraph>() {
-                    let children = document.take_children(node);
+                    let children = document.take_children_inline(node);
                     let count = children.len();
-                    nodes.splice(index..index + 1, children);
+                    nodes.splice(index..index + 1, children.as_slice().iter().copied());
                     document.discard_node(node);
                     after_paragraph = true;
                     index += count;
@@ -389,25 +386,12 @@ impl BlockRule for ListScanner {
         };
 
         let start_line = state.line;
-        struct ListGuard<'s, 'a> {
-            state: &'s mut BlockState<'a>,
-            old_node: NodeId,
-            start_line: usize,
-        }
-        impl Drop for ListGuard<'_, '_> {
-            fn drop(&mut self) {
-                self.state.line = self.start_line;
-                self.state.node = self.old_node;
-            }
-        }
-
         let old_node = std::mem::replace(&mut state.node, new_node);
-        let list_guard = ListGuard {
-            state,
-            old_node,
-            start_line,
-        };
-        let state = &mut *list_guard.state;
+        let mut list_guard = crate::common::ScopeGuard::new(state, move |state| {
+            state.line = start_line;
+            state.node = old_node;
+        });
+        let state = &mut **list_guard;
 
         //
         // Iterate list items
@@ -448,31 +432,6 @@ impl BlockRule for ListScanner {
             let indent = initial + indent_after_marker;
 
             // Run subparser & write tokens with unwind-safe restoration.
-            struct ListItemGuard<'s, 'a> {
-                state: &'s mut BlockState<'a>,
-                item_line: usize,
-                old_node: NodeId,
-                old_tight: bool,
-                old_list_indent: Option<u32>,
-                old_blk_indent: usize,
-                old_line_min: usize,
-                old_level: u32,
-                old_lineoffset: Option<crate::parser::block::LineOffset>,
-            }
-            impl Drop for ListItemGuard<'_, '_> {
-                fn drop(&mut self) {
-                    self.state.blk_indent = self.old_blk_indent;
-                    self.state.list_indent = self.old_list_indent;
-                    self.state.line_min = self.old_line_min;
-                    self.state.level = self.old_level;
-                    if let Some(offset) = self.old_lineoffset.take() {
-                        self.state.line_offsets[self.item_line] = offset;
-                    }
-                    self.state.tight = self.old_tight;
-                    self.state.node = self.old_node;
-                }
-            }
-
             let item_node = state.document.create_node(ListItem);
             let old_node = std::mem::replace(&mut state.node, item_node);
             let old_tight = state.tight;
@@ -482,18 +441,16 @@ impl BlockRule for ListScanner {
             let old_line_min = state.line_min;
             let old_level = state.level;
 
-            let item_guard = ListItemGuard {
-                state,
-                item_line: next_line,
-                old_node,
-                old_tight,
-                old_list_indent,
-                old_blk_indent,
-                old_line_min,
-                old_level,
-                old_lineoffset: Some(old_lineoffset),
-            };
-            let item_state = &mut *item_guard.state;
+            let mut item_guard = crate::common::ScopeGuard::new(&mut *state, move |state| {
+                state.blk_indent = old_blk_indent;
+                state.list_indent = old_list_indent;
+                state.line_min = old_line_min;
+                state.level = old_level;
+                state.line_offsets[next_line] = old_lineoffset;
+                state.tight = old_tight;
+                state.node = old_node;
+            });
+            let item_state = &mut **item_guard;
 
             //  - example list
             // ^ listIndent position will be here
@@ -597,8 +554,9 @@ impl BlockRule for ListScanner {
 
         // mark paragraphs tight if needed
         if tight {
-            let items = state.document.children(state.node).to_vec();
-            for child in items {
+            let item_count = state.document.children(state.node).len();
+            for index in 0..item_count {
+                let child = state.document.children(state.node)[index];
                 debug_assert!(state.document.node(child).is::<ListItem>());
                 Self::mark_tight_paragraphs(state.document, child);
             }

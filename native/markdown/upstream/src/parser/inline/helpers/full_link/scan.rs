@@ -8,7 +8,6 @@
 //! same scanner, but bracket links are suppressed in the child state so the normal
 //! dispatcher cannot re-enter this module.
 
-use std::cell::Cell;
 use std::ops::Range;
 
 use super::cache::{
@@ -24,11 +23,10 @@ use super::cache::{
 use super::config::InlineTargetFallback;
 use super::reference::{LinkTarget, ParseLinkResult};
 use super::target::{LinkTargetScan, scan_link_target};
-use crate::parser::inline::InlineState;
+use crate::common::stack;
+use crate::parser::inline::state::LinkContext;
+use crate::parser::inline::{InlineParser, InlineState};
 use crate::reference::ReferenceMap;
-
-const STACK_RED_ZONE: usize = 64 * 1024;
-const STACK_GROW_SIZE: usize = 1024 * 1024;
 
 /// What scan results to retain in `LinkScanCache` for later probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,27 +49,25 @@ impl ScanRetention {
     }
 }
 
-/// Active rule capabilities queried once per scan when a label loop actually runs.
-#[derive(Debug, Clone, Copy)]
-struct LinkRuleFlags {
-    has_bracket_markers: bool,
-    has_bare_link: bool,
-    has_bang_link: bool,
+/// Active link rule capabilities compiled into [`RuleSet`](crate::parser::inline::RuleSet).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::parser::inline) struct LinkRuleFlags {
+    pub(super) has_bracket_markers: bool,
+    pub(super) has_bare_link: bool,
+    pub(super) has_bang_link: bool,
 }
 
 impl LinkRuleFlags {
-    fn from_state(state: &InlineState<'_>) -> Self {
-        let md = state.markdown_it();
-        let has_bracket_markers = state.ruleset.checks.iter().any(|rule| rule.marker == '[')
-            && state.ruleset.checks.iter().any(|rule| rule.marker == ']');
-        let has_bare_link = md.inline.has_rule::<super::LinkScanner<false>>()
-            || md.inline.has_rule::<super::LinkScanner<true>>();
-        let has_bang_link = md.inline.has_rule::<super::LinkPrefixScanner<'!', true>>()
-            || md.inline.has_rule::<super::LinkPrefixScanner<'!', false>>();
+    pub(in crate::parser::inline) fn compile(
+        parser: &InlineParser,
+        has_bracket_markers: bool,
+    ) -> Self {
         Self {
             has_bracket_markers,
-            has_bare_link,
-            has_bang_link,
+            has_bare_link: parser.has_rule::<super::LinkScanner<false>>()
+                || parser.has_rule::<super::LinkScanner<true>>(),
+            has_bang_link: parser.has_rule::<super::LinkPrefixScanner<'!', true>>()
+                || parser.has_rule::<super::LinkPrefixScanner<'!', false>>(),
         }
     }
 }
@@ -97,33 +93,25 @@ struct LabelQuery {
     enable_nested: bool,
 }
 
+/// Fast-path result from the raw bracket index for a label's closing `]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlainClose {
+    /// Exact closing `]` offset (empty label, or within budget with no cutoff or inner target).
     Closed(usize),
+    /// Cannot close in this window/budget (past `pos_max` or hit a cutoff); skip `scan_label`.
     Rejected,
+    /// Index cannot decide (ineligible, over budget, or inner target/reference); fall back to `scan_label`.
     NeedScan,
 }
 
 /// Immutable environment shared across a recursive link/label scan.
 struct ScanEnv<'a> {
     references: Option<&'a ReferenceMap>,
-    rules: Cell<Option<LinkRuleFlags>>,
 }
 
 impl<'a> ScanEnv<'a> {
     fn new(references: Option<&'a ReferenceMap>) -> Self {
-        Self {
-            references,
-            rules: Cell::new(None),
-        }
-    }
-
-    fn rule_flags(&self, state: &InlineState<'_>) -> LinkRuleFlags {
-        if let Some(flags) = self.rules.get() {
-            return flags;
-        }
-        let flags = LinkRuleFlags::from_state(state);
-        self.rules.set(Some(flags));
-        flags
+        Self { references }
     }
 
     /// Reject candidates using indexes before allocating recognition results.
@@ -197,7 +185,7 @@ impl<'a> ScanEnv<'a> {
         // hash-map entry for every literal opener in a source without link syntax.
         let Some(may_have_reference) = self.preflight(state, query.start) else {
             return Outcome::fail(ProbeContext {
-                link_level: query.ctx.link_level,
+                links: query.ctx.links,
                 special_scan_disabled: state.special_scan_disabled(),
             });
         };
@@ -238,26 +226,9 @@ impl<'a> ScanEnv<'a> {
         let end_max = state.pos_max;
         let label_start = query.start + 1;
 
-        let (close, ctx) = match self.try_plain_close(state, query, may_have_reference) {
-            PlainClose::Closed(close) => (close, query.ctx),
-            PlainClose::Rejected => return Outcome::fail(query.ctx),
-            PlainClose::NeedScan => {
-                let label = self.scan_label(
-                    state,
-                    LabelQuery {
-                        start: label_start,
-                        end_max,
-                        depth: query.depth.saturating_add(1),
-                        ctx: query.ctx,
-                        enable_nested: query.enable_nested,
-                    },
-                    query.retention.retain_label(),
-                );
-                let Some(close) = label.close() else {
-                    return Outcome::fail(label.ctx);
-                };
-                (close, label.ctx)
-            }
+        let (close, ctx) = match self.resolve_label_close(state, query, may_have_reference) {
+            Ok(resolved) => resolved,
+            Err(ctx) => return Outcome::fail(ctx),
         };
 
         let target = {
@@ -286,6 +257,37 @@ impl<'a> ScanEnv<'a> {
         }
     }
 
+    /// Determine the label's closing `]` offset and resulting [`ProbeContext`],
+    /// returning `Err(ctx)` when the label cannot close.
+    fn resolve_label_close(
+        &self,
+        state: &mut InlineState<'_>,
+        query: CandidateQuery,
+        may_have_reference: bool,
+    ) -> Result<(usize, ProbeContext), ProbeContext> {
+        match self.try_plain_close(state, query, may_have_reference) {
+            PlainClose::Closed(close) => Ok((close, query.ctx)),
+            PlainClose::Rejected => Err(query.ctx),
+            PlainClose::NeedScan => {
+                let label = self.scan_label(
+                    state,
+                    LabelQuery {
+                        start: query.start + 1,
+                        end_max: state.pos_max,
+                        depth: query.depth.saturating_add(1),
+                        ctx: query.ctx,
+                        enable_nested: query.enable_nested,
+                    },
+                    query.retention.retain_label(),
+                );
+                match label.close() {
+                    Some(close) => Ok((close, label.ctx)),
+                    None => Err(label.ctx),
+                }
+            }
+        }
+    }
+
     /// Resolve the label closing offset via the raw bracket index when eligible.
     fn try_plain_close(
         &self,
@@ -308,7 +310,7 @@ impl<'a> ScanEnv<'a> {
                 && query.depth == 0
                 && !query.enable_nested
                 && !may_have_reference
-                && query.ctx.link_level == 0
+                && query.ctx.links == LinkContext::default()
                 && !query.ctx.special_scan_disabled
                 && end_max == state.src.len()
                 && shared.link_scan.reject_leading_openers(query.start, budget)
@@ -427,11 +429,7 @@ impl<'a> ScanEnv<'a> {
             return outcome;
         }
 
-        let outcome = if !stacker::remaining_stack().is_some_and(|bytes| bytes >= STACK_RED_ZONE) {
-            self.scan_label_on_new_stack(state, query)
-        } else {
-            self.scan_label_inner(state, query)
-        };
+        let outcome = stack::maybe_grow!(self.scan_label_inner(state, query));
         if retain_label {
             state
                 .scan_limit_cache()
@@ -440,16 +438,6 @@ impl<'a> ScanEnv<'a> {
                 .insert_label(key, query.depth, outcome);
         }
         outcome
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn scan_label_on_new_stack(
-        &self,
-        state: &mut InlineState<'_>,
-        query: LabelQuery,
-    ) -> LabelOutcome {
-        stacker::grow(STACK_GROW_SIZE, || self.scan_label_inner(state, query))
     }
 
     fn scan_label_inner(&self, state: &mut InlineState<'_>, query: LabelQuery) -> LabelOutcome {
@@ -473,14 +461,14 @@ impl<'a> ScanEnv<'a> {
         let Some(mut session) = state.child_state_at(
             query.start - state.pos..query.end_max - state.pos,
             query.depth,
-            ctx.link_level,
+            ctx.links,
         ) else {
             return LabelOutcome::unclosed(ctx);
         };
-        session.suppress_bracket_links = true;
+        session.suppression.bracket_links = true;
         let state = &mut session;
 
-        let rules = self.rule_flags(state);
+        let rules = state.ruleset.link_rule_flags();
         let mut next_bracket = if rules.has_bracket_markers {
             None
         } else {
@@ -543,7 +531,7 @@ impl<'a> ScanEnv<'a> {
                 return LabelOutcome::unclosed(ctx);
             }
             ctx = ProbeContext {
-                link_level: state.link_level,
+                links: state.links,
                 special_scan_disabled: state.special_scan_disabled(),
             };
         }
@@ -577,7 +565,7 @@ impl<'a> ScanEnv<'a> {
             },
         );
         *ctx = nested.ctx;
-        state.link_level = ctx.link_level;
+        state.links = ctx.links;
 
         if let Some(candidate) = nested.candidate {
             if !query.enable_nested {
@@ -621,7 +609,7 @@ impl<'a> ScanEnv<'a> {
             },
         );
         *ctx = nested.ctx;
-        state.link_level = ctx.link_level;
+        state.links = ctx.links;
 
         if let Some(candidate) = nested.candidate {
             state.advance_probe(candidate.end - pos, false);
@@ -680,7 +668,7 @@ pub(super) fn scan_candidate(
             start: base + pos,
             depth: state.depth,
             ctx: ProbeContext {
-                link_level: state.link_level,
+                links: state.links,
                 special_scan_disabled: state.special_scan_disabled(),
             },
             enable_nested,

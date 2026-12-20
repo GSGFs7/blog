@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::document::data::NodeData;
-use crate::document::{Document, NodeId, NodeValue};
+use crate::document::{Document, NodeId, NodeValue, Text};
 
 #[derive(Clone, Debug)]
 enum TextReplacement {
@@ -19,7 +19,7 @@ impl TextReplacement {
         }
     }
 
-    fn push_to(&self, output: &mut String) {
+    fn push_to(&self, output: &mut smallstr::SmallStr) {
         match self {
             Self::String(value) => output.push_str(value),
             Self::Char(value) => output.push(*value),
@@ -249,8 +249,9 @@ impl EditBatch {
         for edits in text_groups(&self.node_patches.text) {
             let node_id = edits[0].node;
             let text = document
-                .materialize_text(node_id)
-                .expect("text edit target must be a Text node");
+                .value_mut::<Text>(node_id)
+                .expect("text edit target must be a Text node")
+                .content_mut();
 
             if let [edit] = edits {
                 match &edit.replacement {
@@ -271,7 +272,7 @@ impl EditBatch {
             let capacity = edits.iter().fold(text.len(), |len, edit| {
                 len - (edit.range.end - edit.range.start) + edit.replacement.len()
             });
-            let mut content = String::with_capacity(capacity);
+            let mut content = smallstr::SmallStr::with_capacity(capacity);
             let mut copied_until = 0;
             for edit in edits {
                 content.push_str(&text[copied_until..edit.range.start]);

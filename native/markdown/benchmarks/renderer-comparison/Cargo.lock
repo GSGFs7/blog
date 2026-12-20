@@ -62,10 +62,11 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "markdown-it-rs"
-version = "0.7.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "downcast-rs",
  "entities",
+ "markdown-it-rs-smallstr",
  "markdown-it-rs-url",
  "memchr",
  "regex",
@@ -74,8 +75,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "markdown-it-rs-url"
+name = "markdown-it-rs-smallstr"
 version = "0.1.0"
+
+[[package]]
+name = "markdown-it-rs-url"
+version = "0.2.0"
 
 [[package]]
 name = "memchr"

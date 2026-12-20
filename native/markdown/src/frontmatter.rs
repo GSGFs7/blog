@@ -37,6 +37,7 @@ pub(crate) fn parse(document: &Document) -> Result<Option<FrontMatterValue>, Mar
     let value = match frontmatter.kind {
         FrontMatterKind::Yaml => parse_yaml(frontmatter.raw())?,
         FrontMatterKind::Toml => parse_toml(frontmatter.raw())?,
+        _ => return Err(MarkdownError::UnsupportedFrontmatterValue),
     };
     Ok(Some(value))
 }
