@@ -21,20 +21,12 @@ use crate::MarkdownIt;
 use crate::document::{Node, NodeId, NodeValue};
 use crate::parser::block::{BlockRule, BlockState};
 use crate::parser::inline::{InlineRule, InlineState};
-use crate::render::{
-    NodeRenderer,
-    RenderContext,
-    Writer,
-    write_html_close,
-    write_html_open,
-    write_html_text,
-};
+use crate::render::{NodeRenderer, RenderContext, Writer, write_html_close, write_html_open_with};
 
 /// Register inline (`$...$`) and block (`$$`) math rules and renderers.
 pub fn add(md: &mut MarkdownIt) {
     md.block.add_rule::<MathBlockScanner>();
-    md.inline
-        .add_pair_probe_reusable_rule::<MathInlineScanner>();
+    md.inline.add_rule::<MathInlineScanner>();
     for (format, text) in [("html", false), ("text", true)] {
         md.add_renderer::<MathBlock, _>(format, MathRenderer { block: true, text });
         md.add_renderer::<MathInline, _>(format, MathRenderer { block: false, text });
@@ -43,9 +35,29 @@ pub fn add(md: &mut MarkdownIt) {
 
 // --- AST nodes ---
 
+/// Block AST node for display math (`$$...$$`).
 #[derive(Debug)]
-struct MathBlock {
+pub struct MathBlock {
     content: String,
+}
+
+impl MathBlock {
+    /// Create a block math payload from raw TeX source.
+    pub fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+        }
+    }
+
+    /// Borrow the raw TeX source.
+    pub fn as_str(&self) -> &str {
+        &self.content
+    }
+
+    /// Replace the raw TeX source.
+    pub fn set_content(&mut self, content: impl Into<String>) {
+        self.content = content.into();
+    }
 }
 
 impl AsRef<str> for MathBlock {
@@ -54,9 +66,29 @@ impl AsRef<str> for MathBlock {
     }
 }
 
+/// Inline AST node for inline math (`$...$`).
 #[derive(Debug)]
-struct MathInline {
+pub struct MathInline {
     content: String,
+}
+
+impl MathInline {
+    /// Create an inline math payload from raw TeX source.
+    pub fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+        }
+    }
+
+    /// Borrow the raw TeX source.
+    pub fn as_str(&self) -> &str {
+        &self.content
+    }
+
+    /// Replace the raw TeX source.
+    pub fn set_content(&mut self, content: impl Into<String>) {
+        self.content = content.into();
+    }
 }
 
 impl AsRef<str> for MathInline {
@@ -289,7 +321,7 @@ struct MathRenderer {
 impl MathRenderer {
     fn write_tex_html(&self, tex: &str, output: &mut Writer) {
         #[cfg(not(feature = "katex"))]
-        write_html_text(output, tex);
+        output.write_escaped_html(tex);
         #[cfg(feature = "katex")]
         {
             static KATEX_CONTEXT: std::sync::LazyLock<katex::KatexContext> =
@@ -297,7 +329,7 @@ impl MathRenderer {
             let setting = katex::Settings::builder().display_mode(self.block).build();
             match katex::render_to_string(&KATEX_CONTEXT, tex, &setting) {
                 Ok(html) => output.write_str(&html),
-                Err(_) => write_html_text(output, tex),
+                Err(_) => output.write_escaped_html(tex),
             }
         }
     }
@@ -316,9 +348,7 @@ impl<T: NodeValue + AsRef<str>> NodeRenderer<T> for MathRenderer {
             } else {
                 ("span", "math-inline")
             };
-            let mut attrs = node.attrs().clone();
-            attrs.push(("class".into(), class.into()));
-            write_html_open(output, tag, &attrs);
+            write_html_open_with(output, tag, node.attrs(), [("class", class)]);
             self.write_tex_html(value.as_ref(), output);
             write_html_close(output, tag);
         }
@@ -344,7 +374,7 @@ mod tests {
             LazyLock::new(|| Regex::new(r#"<math ([^>]+)>"#).unwrap());
 
         let html = STYLE_RE
-            .replace_all(html, |caps: &regex::Captures| {
+            .replace_all(html, |caps: &regex::Captures<'_>| {
                 let mut styles: Vec<&str> = caps[1]
                     .split(';')
                     .map(|s| s.trim())
@@ -356,7 +386,7 @@ mod tests {
             .into_owned();
 
         MATH_RE
-            .replace_all(&html, |caps: &regex::Captures| {
+            .replace_all(&html, |caps: &regex::Captures<'_>| {
                 let mut attrs: Vec<&str> = caps[1].split_whitespace().collect();
                 attrs.sort();
                 format!("<math {}>", attrs.join(" "))
@@ -378,8 +408,8 @@ mod tests {
 
         let node = md.parse(&(input.to_owned() + "\n"));
         #[cfg(feature = "sourcemap")]
-        for event in node.events(node.root()) {
-            assert!(event.node().srcmap().is_some());
+        for node in node.subtree(node.root()) {
+            assert!(node.srcmap().is_some());
         }
 
         let actual = normalize_katex_attrs(&md.render_document(&node, "html"));
@@ -534,7 +564,7 @@ $$"#;
 
     #[test]
     fn math_inline_subrange_closing_before_digit_reuses_shared_index() {
-        use crate::document::{NodeId, StructuralEvent};
+        use crate::document::NodeId;
         use crate::parser::inline::{InlineRule, InlineState};
         use crate::render::TransparentRenderer;
 
@@ -580,13 +610,8 @@ $$"#;
         let doc = md.parse(&input);
 
         let math_nodes: Vec<&str> = doc
-            .events(doc.root())
-            .filter_map(|event| match event {
-                StructuralEvent::Enter(node) | StructuralEvent::Leaf(node) => {
-                    node.cast::<super::MathInline>().map(AsRef::as_ref)
-                }
-                StructuralEvent::Exit(_) => None,
-            })
+            .subtree(doc.root())
+            .filter_map(|node| node.cast::<super::MathInline>().map(AsRef::as_ref))
             .collect();
         assert_eq!(math_nodes, vec![body.as_str()]);
 

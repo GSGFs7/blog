@@ -1,12 +1,10 @@
 //! Recursive render engine: shared state, [`RenderContext`], and tree traversal.
 
-use super::protocol::FormatRenderers;
+use super::protocol::{FormatRenderers, TextRendererFastPath};
 use super::{RenderOptions, Writer};
 use crate::common::extset::RenderExtSet;
+use crate::common::stack;
 use crate::document::{Document, NodeId};
-
-const STACK_RED_ZONE: usize = 64 * 1024;
-const STACK_GROW_SIZE: usize = 1024 * 1024;
 
 pub(super) struct RenderShared<'a> {
     document: &'a Document,
@@ -92,26 +90,39 @@ impl<'a> RenderContext<'a> {
         }
     }
 
-    // Keep the actual traversal non-`pub` so intra-crate calls stay direct
-    // instead of going through `@GOTPCREL`.
-    pub(super) fn render_node_inner(&mut self, node: NodeId, output: &mut Writer) {
-        // Avoid `stacker::maybe_grow`: passing the render body as a closure lets
-        // LLVM outline the closure and inline `stacker::grow` into hot callers.
-        if !stacker::remaining_stack().is_some_and(|bytes| bytes >= STACK_RED_ZONE) {
-            return self.render_node_on_new_stack(node, output);
+    // Kept non-`pub`: intra-crate calls stay direct.
+    pub(super) fn render_node_inner(&mut self, id: NodeId, output: &mut Writer) {
+        let node = self.shared.document.node(id);
+        if let Some(text) = node.as_text()
+            && let Some(renderers) = self.shared.renderers
+            && matches!(
+                renderers.text_fast_path(),
+                TextRendererFastPath::BuiltinHtml
+            )
+        {
+            // Non-recursive leaf: safe past the registry lookup and stack check.
+            super::HtmlTextRenderer::render_text(text, output);
+            return;
         }
-        self.render_node_body(node, output);
-    }
 
-    #[cold]
-    #[inline(never)]
-    fn render_node_on_new_stack(&mut self, id: NodeId, output: &mut Writer) {
-        stacker::grow(STACK_GROW_SIZE, || self.render_node_body(id, output));
+        stack::maybe_grow!(self.render_node_body(id, node, output));
     }
 
     #[inline(always)]
-    fn render_node_body(&mut self, id: NodeId, output: &mut Writer) {
-        let node = self.shared.document.node(id);
+    fn render_node_body(
+        &mut self,
+        id: NodeId,
+        node: &'a crate::document::Node,
+        output: &mut Writer,
+    ) {
+        if let Some(renderers) = self.shared.renderers
+            && node.as_text().is_some()
+            && let TextRendererFastPath::Custom(renderer) = renderers.text_fast_path()
+        {
+            renderer.render(node, self, output);
+            return;
+        }
+
         let Some(renderer) = self
             .shared
             .renderers

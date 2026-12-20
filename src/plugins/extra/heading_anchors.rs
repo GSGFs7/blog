@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::MarkdownIt;
 use crate::document::edit::EditBatch;
-use crate::document::{Document, Node, StructuralEvent, Text, TextSpecial};
+use crate::document::{Document, Node, Text, TextSpecial};
 use crate::parser::core::{CoreRule, CoreState};
 use crate::plugins::cmark::block::heading::ATXHeading;
 use crate::plugins::cmark::block::lheading::SetextHeader;
@@ -38,6 +38,7 @@ pub fn add_with_options(md: &mut MarkdownIt, options: HeadingAnchorsOptions) {
 
 /// Algorithm used to turn heading text into an HTML `id` slug.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub enum SlugStrategy {
     /// Replace runs of non-alphanumeric characters with a single `-` (see [`simple_slugify_fn`]).
     #[default]
@@ -60,6 +61,7 @@ impl SlugStrategy {
 
 /// How to handle headings that already carry an `id` attribute.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub enum ExistingIdPolicy {
     /// Keep the existing `id` and reserve it against collisions.
     #[default]
@@ -70,6 +72,7 @@ pub enum ExistingIdPolicy {
 
 /// How to handle headings whose text produces an empty slug (e.g. `# !!!`).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub enum EmptySlugPolicy {
     /// Omit the `id` attribute (removing any existing `id` when overriding).
     #[default]
@@ -80,6 +83,7 @@ pub enum EmptySlugPolicy {
 
 /// Configuration for [`add_with_options`] and [`HeadingAnchorsRule`].
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct HeadingAnchorsOptions {
     /// Slug generation algorithm (default: [`SlugStrategy::Simple`]).
     pub strategy: SlugStrategy,
@@ -89,6 +93,37 @@ pub struct HeadingAnchorsOptions {
     pub empty_slug: EmptySlugPolicy,
     /// Optional prefix prepended to generated slugs (e.g. `"doc-"` -> `id="doc-hello"`).
     pub prefix: Option<String>,
+}
+
+impl HeadingAnchorsOptions {
+    /// Create default heading anchor options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the slug generation strategy.
+    pub fn with_strategy(mut self, strategy: SlugStrategy) -> Self {
+        self.strategy = strategy;
+        self
+    }
+
+    /// Set how existing heading `id` attributes are handled.
+    pub fn with_existing_id(mut self, existing_id: ExistingIdPolicy) -> Self {
+        self.existing_id = existing_id;
+        self
+    }
+
+    /// Set how empty generated slugs are handled.
+    pub fn with_empty_slug(mut self, empty_slug: EmptySlugPolicy) -> Self {
+        self.empty_slug = empty_slug;
+        self
+    }
+
+    /// Set an optional prefix prepended to generated slugs.
+    pub fn with_prefix(mut self, prefix: impl Into<Option<String>>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
 }
 
 // --- slugify function ---
@@ -274,57 +309,42 @@ impl HeadingAnchorsRule {
     pub fn options(&self) -> &HeadingAnchorsOptions {
         &self.options
     }
+
+    /// Apply this rule's heading anchor options to a document in place.
+    pub fn process(&self, document: &mut Document) {
+        let edits = edits(document, &self.options);
+        edits.commit(document);
+    }
 }
 
 impl CoreRule for HeadingAnchorsRule {
     const NAMES: &'static [&'static str] = &["extra::heading_anchors"];
 
     fn run(&self, state: &mut CoreState<'_>) {
-        let document = &mut *state.document;
-        let edits = edits(document, &self.options);
-        edits.commit(document);
+        self.process(state.document);
     }
 }
 
 fn edits(document: &Document, options: &HeadingAnchorsOptions) -> EditBatch {
     let mut state = HeadingAnchorState::new(options);
-    let mut headings = Vec::<Heading>::new(); // regustration list
-    let mut active_headings = Vec::<usize>::new(); // stack
-    // Enter(heading)             -> preemption id
-    //   Enter(inlineRoot)        -> `append_text` do none thing
-    //     Leaf(Text "Hello ")    -> append "Hello " to active heading
-    //     Enter(emphasis)        -> preemption id
-    //       Leaf(Text "world")   -> append "world" (headings[0].text = "Hello world")
-    //     Exit(emphasis)
-    //   Exit(inlineRoot)
-    // Exit(heading)              -> pop active heading
-    for event in document.events(document.root()) {
-        let node = event.node();
-        match event {
-            StructuralEvent::Enter(node) => {
-                state.reserve_ids(is_heading(node), node.attrs());
-                if is_heading(node) {
-                    active_headings.push(headings.len());
-                    headings.push(Heading::new(node));
-                }
-                append_text(node, &active_headings, &mut headings);
+    let mut headings = Vec::new();
+    let mut active_headings = Vec::new();
+    for (node, depth) in document.subtree_with_depth(document.root()) {
+        while active_headings
+            .last()
+            .is_some_and(|&(level, _)| level >= depth)
+        {
+            active_headings.pop();
+        }
+        let heading = is_heading(node);
+        state.reserve_ids(heading, node.attrs());
+        if heading {
+            if !node.children().is_empty() {
+                active_headings.push((depth, headings.len()));
             }
-            StructuralEvent::Leaf(node) => {
-                state.reserve_ids(is_heading(node), node.attrs());
-                if is_heading(node) {
-                    headings.push(Heading::new(node));
-                } else {
-                    append_text(node, &active_headings, &mut headings);
-                }
-            }
-            StructuralEvent::Exit(_) => {
-                if is_heading(node) {
-                    let heading = active_headings
-                        .pop()
-                        .expect("balanced heading events have an active heading");
-                    debug_assert_eq!(headings[heading].id, node.id());
-                }
-            }
+            headings.push(Heading::new(node));
+        } else {
+            append_text(node, &active_headings, &mut headings);
         }
     }
 
@@ -355,7 +375,7 @@ impl Heading {
     }
 }
 
-fn append_text(node: &Node, active_headings: &[usize], headings: &mut [Heading]) {
+fn append_text(node: &Node, active_headings: &[(usize, usize)], headings: &mut [Heading]) {
     let content = if let Some(text) = node.cast::<Text>() {
         Some(text.as_str())
     } else if let Some(text) = node.cast::<TextSpecial>() {
@@ -366,7 +386,7 @@ fn append_text(node: &Node, active_headings: &[usize], headings: &mut [Heading])
         None
     };
     if let Some(content) = content {
-        for &heading in active_headings {
+        for &(_, heading) in active_headings {
             headings[heading].text.push_str(content);
         }
     }

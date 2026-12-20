@@ -76,6 +76,40 @@ fn same_local_inline_name_in_child_plugins_has_independent_ordering() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn dynamic_inline_rule_labels_use_plugin_rule_label() {
+    #[derive(Debug)]
+    struct Mention;
+    #[derive(Debug)]
+    struct Badge;
+
+    let plugin = PluginSpec::new("demo")
+        .inline_leaf::<Mention>()
+        .name("mention")
+        .marker('@')
+        .parse(|cx| cx.consume("@").then_some(Mention))
+        .render_text(|_, _| {})
+        .finish()
+        .inline_container::<Badge>()
+        .name("badge")
+        .marker(':')
+        .parse(|cx| cx.consume(":").then_some(Badge))
+        .render_html(|_, html| {
+            html.element("span");
+        })
+        .finish();
+    let md = MarkdownIt::builder().plugin(plugin).build();
+    let ruleset = md.inline.rules();
+    let names: Vec<_> = ruleset.rule_names().collect();
+    assert!(names.contains(&"demo:mention"), "{names:?}");
+    assert!(names.contains(&"demo:badge"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name.starts_with("inline:")),
+        "{names:?}"
+    );
+}
+
 #[test]
 #[should_panic(expected = "was added more than once")]
 fn local_rule_names_are_unique_across_syntax_and_transforms() {
@@ -190,7 +224,16 @@ fn multiple_unnamed_rules_diagnostic_includes_rule_index() {
 }
 
 #[test]
-#[should_panic(expected = "inline plugin rule \"named:bad\" succeeded without consuming input")]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(
+        expected = "inline plugin rule \"named:bad\" succeeded without consuming input\n  at byte 4\n  source: \"雪 @\""
+    )
+)]
+#[cfg_attr(
+    not(debug_assertions),
+    should_panic(expected = "inline plugin rule \"named:bad\" succeeded without consuming input")
+)]
 fn named_rule_diagnostic_includes_plugin_and_rule_name() {
     #[derive(Debug)]
     struct Item;
@@ -201,7 +244,7 @@ fn named_rule_diagnostic_includes_plugin_and_rule_name() {
         .parse(|_| Some(Item))
         .render_text(|_, _| {})
         .finish();
-    MarkdownIt::builder().plugin(plugin).build().render("@");
+    MarkdownIt::builder().plugin(plugin).build().render("雪 @");
 }
 
 #[test]

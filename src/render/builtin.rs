@@ -2,7 +2,7 @@
 
 use super::html::{write_html_close, write_html_open};
 use super::{NodeRenderer, RenderContext, Writer};
-use crate::document::{Node, NodeValue, Root, StructuralEvent, Text, TextSpecial};
+use crate::document::{Node, NodeValue, Root, Text, TextSpecial};
 
 pub(crate) struct TransparentRenderer;
 
@@ -20,9 +20,16 @@ impl<T: NodeValue> NodeRenderer<T> for EmptyRenderer {
 
 pub(crate) struct HtmlTextRenderer;
 
+impl HtmlTextRenderer {
+    #[inline]
+    pub(super) fn render_text(value: &Text, output: &mut Writer) {
+        output.write_escaped_html(value.as_str());
+    }
+}
+
 impl NodeRenderer<Text> for HtmlTextRenderer {
     fn render(&self, _: &Node, value: &Text, _: &mut RenderContext<'_>, output: &mut Writer) {
-        output.write_escaped_html(value.as_str());
+        Self::render_text(value, output);
     }
 }
 
@@ -94,17 +101,12 @@ pub(crate) struct DebugTreeRenderer;
 
 impl NodeRenderer<Root> for DebugTreeRenderer {
     fn render(&self, node: &Node, _: &Root, context: &mut RenderContext<'_>, output: &mut Writer) {
-        let mut depth = 0;
-        for event in context.document().events(node.id()) {
-            let (kind, current) = match event {
-                StructuralEvent::Enter(current) => ("container", current),
-                StructuralEvent::Leaf(current) => ("leaf", current),
-                StructuralEvent::Exit(_) => {
-                    depth -= 1;
-                    continue;
-                }
+        for (current, depth) in context.document().subtree_with_depth(node.id()) {
+            let kind = if current.children().is_empty() {
+                "leaf"
+            } else {
+                "container"
             };
-
             for _ in 0..depth {
                 output.write_str("  ");
             }
@@ -117,10 +119,6 @@ impl NodeRenderer<Root> for DebugTreeRenderer {
             #[cfg(feature = "sourcemap")]
             write_srcmap(output, current);
             writeln!(output, " attrs={:?}", current.attrs());
-
-            if matches!(event, StructuralEvent::Enter(_)) {
-                depth += 1;
-            }
         }
     }
 }

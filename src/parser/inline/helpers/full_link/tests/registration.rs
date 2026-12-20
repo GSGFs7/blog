@@ -15,7 +15,7 @@ fn custom_prefix_policies_are_independent_of_marker_and_label_context() {
                         inline_target_fallback: fallback,
                         label_context,
                     },
-                    |document, href, title| {
+                    |document, href, title, _| {
                         document.create_node(Link {
                             url: href.unwrap_or_default(),
                             title,
@@ -92,7 +92,7 @@ fn custom_prefix_uses_utf8_byte_length() {
 fn registered_link_check_does_not_require_running_the_factory() {
     let mut document = crate::document::Document::new(crate::document::Root::new());
     let mut md = MarkdownIt::empty();
-    add::<false>(&mut md, |_, _, _| {
+    add::<false>(&mut md, |_, _, _, _| {
         panic!("check must not call arena node factory")
     });
     let ruleset = md.inline.rules();
@@ -100,7 +100,7 @@ fn registered_link_check_does_not_require_running_the_factory() {
     let mut context = InlineState::new(&mut document, source, 0, source.len(), &md, ruleset, 0, 0);
     let token = context.skip_token().unwrap();
     assert_eq!(token, source.len());
-    assert_eq!(context.link_level, 0);
+    assert_eq!(context.links.link_level, 0);
     assert!(context.skip_token().is_none());
 }
 
@@ -108,7 +108,7 @@ fn registered_link_check_does_not_require_running_the_factory() {
 fn registered_prefix_check_does_not_require_running_the_factory() {
     let mut document = crate::document::Document::new(crate::document::Root::new());
     let mut md = MarkdownIt::empty();
-    add_prefix::<'雪', true>(&mut md, |_, _, _| {
+    add_prefix::<'雪', true>(&mut md, |_, _, _, _| {
         panic!("check must not call arena node factory")
     });
     let ruleset = md.inline.rules();
@@ -116,7 +116,7 @@ fn registered_prefix_check_does_not_require_running_the_factory() {
     let mut context = InlineState::new(&mut document, source, 0, source.len(), &md, ruleset, 0, 0);
     let token = context.skip_token().unwrap();
     assert_eq!(token, source.len());
-    assert_eq!(context.link_level, 0);
+    assert_eq!(context.links.link_level, 0);
     assert!(context.skip_token().is_none());
 }
 
@@ -126,7 +126,7 @@ fn direct_prefix_uses_utf8_byte_offsets() {
         let mut md = MarkdownIt::empty();
         crate::plugins::cmark::block::paragraph::add(&mut md);
         crate::plugins::cmark::inline::link::add(&mut md);
-        add_prefix::<PREFIX, true>(&mut md, |document, href, title| {
+        add_prefix::<PREFIX, true>(&mut md, |document, href, title, _| {
             document.create_node(Link {
                 url: href.unwrap_or_default(),
                 title,
@@ -154,20 +154,16 @@ fn direct_prefix_uses_utf8_byte_offsets() {
             let document = md.parse(&source);
             assert_eq!(md.render_document(&document, "html"), expected, "{source}");
             let links = document
-                .events(document.root())
-                .filter(|event| {
-                    matches!(event, crate::document::StructuralEvent::Enter(_))
-                        && event.node().is::<Link>()
-                })
+                .subtree(document.root())
+                .filter(|node| !node.children().is_empty() && node.is::<Link>())
                 .count();
             assert_eq!(links, link_count, "{source}");
             #[cfg(feature = "sourcemap")]
             if link_count > 0 {
                 let start = source.find("[雪]").unwrap() + 1;
                 let text_ranges: Vec<_> = document
-                    .events(document.root())
-                    .filter_map(|event| {
-                        let node = event.node();
+                    .subtree(document.root())
+                    .filter_map(|node| {
                         node.cast::<crate::document::Text>()
                             .filter(|text| text.as_str() == "雪")
                             .map(|_| node.srcmap().unwrap().get_byte_offsets())
@@ -212,7 +208,7 @@ fn link_rules_resolve_injected_references_without_the_reference_definition_plugi
     let mut md = MarkdownIt::empty();
     paragraph::add(&mut md);
     link::add(&mut md);
-    add_prefix::<'^', true>(&mut md, |document, href, title| {
+    add_prefix::<'^', true>(&mut md, |document, href, title, _| {
         document.create_node(Link {
             url: href.unwrap_or_default(),
             title,
@@ -230,7 +226,7 @@ fn link_rules_resolve_injected_references_without_the_reference_definition_plugi
 fn nested_scan_respects_disabled_nesting_with_references() {
     let mut md = MarkdownIt::empty();
     crate::plugins::cmark::add(&mut md);
-    super::add_prefix::<'~', false>(&mut md, |document, href, title| {
+    super::add_prefix::<'~', false>(&mut md, |document, href, title, _| {
         document.create_node(Link {
             url: href.unwrap_or_default(),
             title,
@@ -280,7 +276,7 @@ fn all_link_rules_share_the_document_reference_map() {
 
     let mut md = MarkdownIt::empty();
     crate::plugins::cmark::add(&mut md);
-    super::add_prefix::<'^', true>(&mut md, |document, href, title| {
+    super::add_prefix::<'^', true>(&mut md, |document, href, title, _| {
         document.create_node(Link {
             url: href.unwrap_or_default(),
             title,

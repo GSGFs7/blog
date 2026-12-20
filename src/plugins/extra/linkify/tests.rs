@@ -13,6 +13,26 @@ fn session_cleanup_order_is_independent_of_plugin_registration_order() {
 }
 
 #[test]
+fn warmed_parser_refreshes_fuzzy_links_across_sources() {
+    let mut md = crate::MarkdownIt::new();
+    super::add(&mut md);
+    for fuzzy_links in [true, false, true] {
+        md.ext.insert(super::LinkifyOptions { fuzzy_links });
+        let html = md.render("example.org\n\n[a@b.co](/label) and example.net");
+        let expected = if fuzzy_links {
+            r#"<p><a href="http://example.org">example.org</a></p>
+<p><a href="/label">a@b.co</a> and <a href="http://example.net">example.net</a></p>
+"#
+        } else {
+            r#"<p>example.org</p>
+<p><a href="/label">a@b.co</a> and example.net</p>
+"#
+        };
+        assert_eq!(html, expected);
+    }
+}
+
+#[test]
 fn warmed_parser_refreshes_linkify_postpass_configuration() {
     use crate::parser::inline::InlineParserRule;
 
@@ -52,11 +72,8 @@ fn inline_links_keep_source_ranges_and_postpass_links_do_not() {
     ] {
         let document = md.parse(source);
         let mut ranges = Vec::new();
-        for event in document.events(document.root()) {
-            let node = event.node();
-            if !matches!(event, crate::document::StructuralEvent::Enter(_))
-                || !node.is::<super::Linkified>()
-            {
+        for node in document.subtree(document.root()) {
+            if node.children().is_empty() || !node.is::<super::Linkified>() {
                 continue;
             }
             let children = document.children(node.id());
@@ -134,10 +151,10 @@ fn unmatched_html_anchor_retries_linkification() {
 fn direct_prescan_marks_linkify_enabled_without_inline_scanners() {
     use super::{
         LinkifyEmailScanner,
-        LinkifyEnabled,
         LinkifyFuzzyScanner,
         LinkifyPrescan,
         LinkifyScanner,
+        LinkifyState,
     };
     use crate::document::Root;
     use crate::parser::block::BlockParserRule;
@@ -162,7 +179,7 @@ fn direct_prescan_marks_linkify_enabled_without_inline_scanners() {
                 let document = md.parse(source);
                 let root = document.node(document.root()).cast::<Root>().unwrap();
                 assert!(
-                    root.ext.contains::<LinkifyEnabled>(),
+                    root.ext.contains::<LinkifyState>(),
                     "{source:?}, before_blocks={before_blocks}, limit={limit}"
                 );
             }
@@ -199,8 +216,8 @@ fn run(input: &str, output: &str) {
 
     // Present srcmaps must be valid slices; postprocess-split nodes carry none.
     #[cfg(feature = "sourcemap")]
-    for event in node.events(node.root()) {
-        if let Some(map) = event.node().srcmap() {
+    for node in node.subtree(node.root()) {
+        if let Some(map) = node.srcmap() {
             let (start, end) = map.get_byte_offsets();
             assert!(normalized.get(start..end).is_some());
         }
@@ -493,10 +510,10 @@ fn protocol_relative_links_without_emphasis_plugin() {
         let document = md.parse(input);
         assert_eq!(md.render_document(&document, "html"), output);
         #[cfg(feature = "sourcemap")]
-        for event in document.events(document.root()) {
-            if event.node().is::<super::Linkified>() {
+        for node in document.subtree(document.root()) {
+            if node.is::<super::Linkified>() {
                 // Protocol-relative links are split in postprocess and carry no srcmap.
-                assert!(event.node().srcmap().is_none());
+                assert!(node.srcmap().is_none());
             }
         }
     }
@@ -664,4 +681,57 @@ fn prepares_labels_from_the_full_destination() {
     assert_eq!(fuzzy.label, "example.org");
 
     assert!(super::prepare_link(&fmt, super::LinkifyMode::Scheme, "javascript:alert(1)").is_none());
+}
+
+thread_local! {
+    pub(super) static PREFLIGHTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static INLINE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn repeated_dots_bound_inline_scans_and_cache_creations() {
+    use crate::parser::inline::InlineState;
+
+    let mut md = crate::MarkdownIt::with_preset(crate::presets::Preset::MarkdownItDefault);
+    super::add(&mut md);
+    let dots = "a.".repeat(20_000);
+    for (fuzzy, suffix, rendered, preflights, scans, caches) in [
+        (false, "", "", 1, 0, 0),
+        (false, "@", "@", 1, 1, 1),
+        (
+            false,
+            " https://example.com",
+            r#" <a href="https://example.com">https://example.com</a>"#,
+            1,
+            1,
+            1,
+        ),
+        (true, "", "", 0, 1, 1),
+    ] {
+        md.ext.insert(super::LinkifyOptions { fuzzy_links: fuzzy });
+        PREFLIGHTS.set(0);
+        INLINE_SCANS.set(0);
+        InlineState::take_scan_cache_creations();
+
+        let html = md.render(&format!("{dots}{suffix}"));
+        let case = format!("fuzzy={fuzzy}, suffix={suffix:?}");
+        assert_eq!(PREFLIGHTS.get(), preflights, "window preflights, {case}");
+        // The postpass can separately scan individual text nodes.
+        assert_eq!(INLINE_SCANS.get(), scans, "inline source scans, {case}");
+        assert_eq!(
+            InlineState::take_scan_cache_creations(),
+            caches,
+            "cache creations, {case}"
+        );
+        assert_eq!(html, format!("<p>{dots}{rendered}</p>\n"), "{case}");
+    }
+}
+
+#[test]
+fn repeated_images_with_dots_preserve_alt_text() {
+    let mut md = crate::MarkdownIt::with_preset(crate::presets::Preset::MarkdownItDefault);
+    super::add(&mut md);
+    let images = "![a.](b) ".repeat(2_000);
+    let html = md.render(&images);
+    assert_eq!(html.matches("<img src=\"b\" alt=\"a.\">").count(), 2_000);
 }

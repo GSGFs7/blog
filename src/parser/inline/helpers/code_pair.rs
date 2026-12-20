@@ -10,6 +10,8 @@
 //! length differs from the opener stay verbatim inside the body, and one pair
 //! of surrounding spaces is trimmed when the body is not all spaces. If two
 //! rules register the same marker, only the first matches.
+use smallstr::SmallStr;
+
 use crate::MarkdownIt;
 use crate::document::{Document, NodeId, Text};
 use crate::parser::inline::{InlineRule, InlineState};
@@ -28,9 +30,7 @@ pub(crate) fn add_with<const MARKER: char>(
 ) {
     md.ext.insert(CodePairConfig::<MARKER>(f));
 
-    let builder = md
-        .inline
-        .add_pair_probe_reusable_rule::<CodePairScanner<MARKER>>();
+    let builder = md.inline.add_rule::<CodePairScanner<MARKER>>();
     if MARKER == '`' {
         builder.alias_named("backticks");
     }
@@ -68,7 +68,9 @@ impl<const MARKER: char> InlineRule for CodePairScanner<MARKER> {
             .unwrap()
             .0;
         let node = f(state.document, matched.marker_len);
-        let text = state.document.create_node(Text::new(matched.content));
+        let text = state
+            .document
+            .create_node(Text::from_small(matched.content));
         #[cfg(feature = "sourcemap")]
         {
             let srcmap = state.get_map(matched.content_start, matched.content_end);
@@ -93,7 +95,7 @@ struct CodePairMatch {
     content_start: usize,
     #[cfg(feature = "sourcemap")]
     content_end: usize,
-    content: String,
+    content: SmallStr,
 }
 
 fn scan_code_pair<const MARKER: char>(
@@ -109,15 +111,32 @@ fn scan_code_pair<const MARKER: char>(
     let mut mapped_start = bounds.content_start;
     #[cfg(feature = "sourcemap")]
     let mut mapped_end = bounds.content_end;
-    let mut content = src[bounds.content_start..bounds.content_end].replace('\n', " ");
-    if content.starts_with(' ') && content.ends_with(' ') && content.chars().any(|ch| ch != ' ') {
-        content = content[1..content.len() - 1].to_owned();
+    let mut slice = &src[bounds.content_start..bounds.content_end];
+    if slice.len() >= 2
+        && matches!(slice.as_bytes()[0], b' ' | b'\n')
+        && matches!(slice.as_bytes()[slice.len() - 1], b' ' | b'\n')
+        && slice.bytes().any(|b| b != b' ' && b != b'\n')
+    {
+        slice = &slice[1..slice.len() - 1];
         #[cfg(feature = "sourcemap")]
         {
             mapped_start += 1;
             mapped_end -= 1;
         }
     }
+    let content = if memchr::memchr(b'\n', slice.as_bytes()).is_some() {
+        let mut out = SmallStr::with_capacity(slice.len());
+        let mut rest = slice;
+        while let Some(pos) = memchr::memchr(b'\n', rest.as_bytes()) {
+            out.push_str(&rest[..pos]);
+            out.push(' ');
+            rest = &rest[pos + 1..];
+        }
+        out.push_str(rest);
+        out
+    } else {
+        SmallStr::from_str_slice(slice)
+    };
 
     Some(CodePairMatch {
         marker_len: bounds.marker_len,
@@ -137,17 +156,34 @@ fn scan_code_pair_bounds<const MARKER: char>(
     follows_marker: bool,
     inline_ext: &mut crate::common::extset::InlineRootExtSet,
 ) -> Option<CodePairBounds> {
-    let marker_width = MARKER.len_utf8();
-    if !src[start..end].starts_with(MARKER) || follows_marker {
+    if follows_marker || start >= end {
         return None;
     }
 
-    let mut content_start = start;
-    let mut marker_len = 0;
-    while src[content_start..end].starts_with(MARKER) {
-        marker_len += 1;
-        content_start += marker_width;
-    }
+    let bytes = src.as_bytes();
+    let marker_width = MARKER.len_utf8();
+    let (content_start, marker_len) = if MARKER.is_ascii() {
+        let marker = MARKER as u8;
+        if bytes[start] != marker {
+            return None;
+        }
+        let mut pos = start + 1;
+        while pos < end && bytes[pos] == marker {
+            pos += 1;
+        }
+        (pos, pos - start)
+    } else {
+        if !src[start..end].starts_with(MARKER) {
+            return None;
+        }
+        let mut pos = start;
+        let mut len = 0;
+        while src[pos..end].starts_with(MARKER) {
+            len += 1;
+            pos += marker_width;
+        }
+        (pos, len)
+    };
 
     if inline_ext
         .get::<CodePairCache<MARKER>>()
@@ -159,14 +195,28 @@ fn scan_code_pair_bounds<const MARKER: char>(
     }
 
     let mut search = content_start;
-    while let Some(offset) = src[search..end].find(MARKER) {
+    while let Some(offset) = if MARKER.is_ascii() {
+        memchr::memchr(MARKER as u8, &bytes[search..end])
+    } else {
+        src[search..end].find(MARKER)
+    } {
         let closer_start = search + offset;
-        let mut closer_end = closer_start;
-        let mut closer_len = 0;
-        while src[closer_end..end].starts_with(MARKER) {
-            closer_len += 1;
-            closer_end += marker_width;
-        }
+        let (closer_end, closer_len) = if MARKER.is_ascii() {
+            let marker = MARKER as u8;
+            let mut pos = closer_start + 1;
+            while pos < end && bytes[pos] == marker {
+                pos += 1;
+            }
+            (pos, pos - closer_start)
+        } else {
+            let mut pos = closer_start;
+            let mut len = 0;
+            while src[pos..end].starts_with(MARKER) {
+                len += 1;
+                pos += marker_width;
+            }
+            (pos, len)
+        };
 
         if closer_len == marker_len {
             return Some(CodePairBounds {

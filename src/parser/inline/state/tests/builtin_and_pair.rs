@@ -52,7 +52,7 @@ impl InlineRule for ExpectLinkLevelOne {
     const MARKER: char = '[';
 
     fn check(context: &mut InlineState<'_>) -> Option<usize> {
-        assert_eq!(context.link_level, 1);
+        assert_eq!(context.links.link_level, 1);
         Some(1)
     }
 
@@ -97,14 +97,17 @@ fn check_html_effects_stay_in_the_session() {
 
     let token = context.skip_token().unwrap();
     assert_eq!(token, 13);
-    assert_eq!(context.link_level, 1);
+    assert_eq!(context.links.link_level, 1);
     assert_eq!(context.skip_token().unwrap(), (14) - (13));
     assert_eq!(context.skip_token().unwrap(), (18) - (14));
-    assert_eq!(context.link_level, 0);
+    assert_eq!(context.links.link_level, 0);
     assert!(context.skip_token().is_none());
-    assert_eq!(state.link_level, 0);
+    assert_eq!(state.links.link_level, 0);
     assert_eq!(state.pos, 0);
-    assert_eq!(scan(&mut state, 0..source.len()).unwrap().link_level, 0);
+    assert_eq!(
+        scan(&mut state, 0..source.len()).unwrap().links.link_level,
+        0
+    );
 }
 
 #[test]
@@ -262,13 +265,13 @@ fn check_html_level_is_read_by_later_rules_and_inherited_from_parent() {
 
     assert_eq!(context.skip_token().unwrap(), 3);
     assert_eq!(context.skip_token().unwrap(), 1);
-    assert_eq!(context.link_level, 1);
-    assert_eq!(state.link_level, 0);
+    assert_eq!(context.links.link_level, 1);
+    assert_eq!(state.links.link_level, 0);
 
     let mut inherited = check_state_with_level(&mut document, &md, ruleset, source, 5);
     let context = scan(&mut inherited, 0..source.len()).unwrap();
-    assert_eq!(context.link_level, 5);
-    assert_eq!(inherited.link_level, 5);
+    assert_eq!(context.links.link_level, 5);
+    assert_eq!(inherited.links.link_level, 5);
 }
 
 #[test]
@@ -282,11 +285,11 @@ fn check_html_lone_closing_tag_keeps_negative_level() {
     let mut context = scan(&mut state, 0..source.len()).unwrap();
 
     assert_eq!(context.skip_token().unwrap(), 4);
-    assert_eq!(context.link_level, -1);
+    assert_eq!(context.links.link_level, -1);
     assert_eq!(context.skip_token().unwrap(), 4);
-    assert_eq!(context.link_level, -2);
+    assert_eq!(context.links.link_level, -2);
     assert!(context.skip_token().is_none());
-    assert_eq!(state.link_level, 0);
+    assert_eq!(state.links.link_level, 0);
 }
 
 #[test]
@@ -466,20 +469,16 @@ fn cached_pair_failure_keeps_closers_visible_from_other_starts_and_windows() {
 #[test]
 fn probe_token_until_shortens_only_literal_rules() {
     fn ruleset(literal: bool) -> RuleSet {
-        RuleSet {
-            runs: vec![],
-            checks: vec![InlineRuleFns {
-                run: InlineRunRunner::Static(panic_run),
-                check: InlineCheckRunner::Static(|state| {
-                    let len = state.remaining().len();
-                    state.push_text(state.pos, state.pos + len);
-                    Some(len)
-                }),
-                marker: '\0',
-                literal,
-                pair_probe_reusable: literal,
-            }],
-        }
+        RuleSet::new(vec![InlineRuleFns {
+            run: InlineRunRunner::Static(panic_run),
+            check: InlineCheckRunner::Static(|state| {
+                let len = state.remaining().len();
+                state.push_text(state.pos, state.pos + len);
+                Some(len)
+            }),
+            marker: '\0',
+            literal,
+        }])
     }
 
     let md = MarkdownIt::new();
@@ -489,7 +488,7 @@ fn probe_token_until_shortens_only_literal_rules() {
         let mut state = check_state(&mut document, &md, &ruleset, "abcd");
         assert_eq!(
             state.probe_token_until(|_| 2),
-            Some((expected_len, literal)),
+            Some(expected_len),
             "{literal}"
         );
         assert_eq!(state.trailing_text(), expected_text, "{literal}");

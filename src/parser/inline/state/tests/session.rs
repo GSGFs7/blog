@@ -4,10 +4,7 @@ use super::*;
 fn finishing_nodes_preserves_source_and_byte_mapping() {
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let mut state = InlineState {
         src: Cow::Owned("前x雪尾".to_owned()),
         pos_min: 0,
@@ -21,11 +18,11 @@ fn finishing_nodes_preserves_source_and_byte_mapping() {
         scan_limit_cache: Cow::Owned(SharedScanSlot::default()),
         scan_hooks: Cow::Owned(OnceCell::new()),
         root_ext: None,
-        link_level: 1,
-        markdown_link_depth: 0,
-        html_link_depth: 0,
-        suppress_bracket_links: false,
-        suppress_inline_containers: false,
+        links: LinkContext {
+            link_level: 1,
+            ..LinkContext::default()
+        },
+        suppression: ProbeSuppression::default(),
         ruleset: &ruleset,
         nodes: vec![document.create_node(Text::new("x"))].into(),
         delimiters: crate::parser::inline::helpers::emph_pair::PendingDelimiters::new(),
@@ -38,7 +35,10 @@ fn finishing_nodes_preserves_source_and_byte_mapping() {
     assert_eq!(state.src, "前x雪尾");
     #[cfg(feature = "sourcemap")]
     assert_eq!(state.mapping.as_ref(), &[(0, 10)]);
-    assert_eq!((state.pos, state.pos_max, state.link_level), (7, 7, 1));
+    assert_eq!(
+        (state.pos, state.pos_max, state.links.link_level),
+        (7, 7, 1)
+    );
     assert_eq!(state.nodes.len(), 2);
     assert_eq!(
         state
@@ -61,10 +61,7 @@ fn finishing_nodes_preserves_source_and_byte_mapping() {
 fn finish_callbacks_see_flushed_nodes_in_registration_order() {
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let mut state = check_state(&mut document, &md, &ruleset, "plain");
     state.on_finish(|state| {
         let node = state.document.node(state.nodes()[0]);
@@ -110,10 +107,7 @@ fn finish_callbacks_are_local_to_sessions_and_skipped_by_boundary_scans() {
     }
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let mut state = check_state(&mut document, &md, &ruleset, "plain");
     state.on_finish(record);
     {
@@ -122,7 +116,9 @@ fn finish_callbacks_are_local_to_sessions_and_skipped_by_boundary_scans() {
         while boundary.skip_token().is_some() {}
     }
     state
-        .parse_child_at(0..5, 1, 0, |child| child.on_finish(record))
+        .parse_child_at(0..5, 1, LinkContext::default(), |child| {
+            child.on_finish(record);
+        })
         .unwrap();
     state.tokenize();
     state.finish();
@@ -140,10 +136,7 @@ fn finish_callbacks_are_local_to_sessions_and_skipped_by_boundary_scans() {
 fn source_extensions_are_shared_by_children_but_isolated_between_inputs() {
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let mut state = check_state(&mut document, &md, &ruleset, "plain");
     state.shared_ext().insert(41u8);
     {
@@ -161,10 +154,7 @@ fn source_extensions_are_shared_by_children_but_isolated_between_inputs() {
 fn top_level_plain_text_finishes_without_temporary_markers() {
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let nodes = InlineState::parse(
         &mut document,
         " plain ".to_owned(),
@@ -189,10 +179,7 @@ fn top_level_plain_text_finishes_without_temporary_markers() {
 fn subrange_preserves_parent_whitespace_and_multiline_mapping() {
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let mut state = parent_state(&mut document, &md, &ruleset);
     let nodes = state.parse_subrange(1..10).unwrap();
     assert_eq!(nodes.len(), 1);
@@ -214,7 +201,12 @@ fn subrange_preserves_parent_whitespace_and_multiline_mapping() {
     #[cfg(feature = "sourcemap")]
     assert_eq!(state.mapping.as_ref(), &[(0, 10), (9, 30)]);
     assert_eq!(
-        (state.pos, state.pos_max, state.depth, state.link_level),
+        (
+            state.pos,
+            state.pos_max,
+            state.depth,
+            state.links.link_level
+        ),
         (3, 14, 0, 2)
     );
     assert_eq!(state.pending_text, Some((0, 3)));
@@ -235,10 +227,7 @@ fn subrange_preserves_parent_whitespace_and_multiline_mapping() {
 fn subrange_validates_ranges_and_empty_output() {
     let mut document = Document::new(crate::document::Root::new());
     let md = MarkdownIt::empty();
-    let ruleset = RuleSet {
-        runs: vec![],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![]);
     let mut state = parent_state(&mut document, &md, &ruleset);
     for range in [0..0, 11..11] {
         assert!(state.parse_subrange(range).unwrap().is_empty());
@@ -256,10 +245,7 @@ fn subrange_at_nesting_limit_emits_literal_text() {
     let mut document = Document::new(crate::document::Root::new());
     let mut md = MarkdownIt::empty();
     md.max_nesting = 1;
-    let ruleset = RuleSet {
-        runs: vec![run_rule(|_| panic!("nesting limit must skip rules"))],
-        checks: vec![],
-    };
+    let ruleset = RuleSet::new(vec![run_rule(|_| panic!("nesting limit must skip rules"))]);
     let mut state = parent_state(&mut document, &md, &ruleset);
     let nodes = state.parse_subrange(0..11).unwrap();
     assert_eq!(
@@ -423,4 +409,42 @@ fn parse_subrange_in_link_sets_in_link_and_suppresses_nested_links() {
         md.render("{{*em* [no](/u) ((no)) ![alt](/i)}} ((ok)) [yes](/ok)"),
         "<p><a><em>em</em> [no](/u) ((no)) <img src=\"/i\" alt=\"alt\"></a> <a>ok</a> <a href=\"/ok\">yes</a></p>\n"
     );
+}
+
+#[test]
+fn root_text_scan_preserves_trimmed_ranges_and_pending_prefixes() {
+    use crate::parser::inline::{InlineMapping, InlineRule};
+
+    struct CheckPrefix;
+    impl InlineRule for CheckPrefix {
+        const MARKER: char = '§';
+
+        fn run(state: &mut InlineState<'_>) -> Option<(Option<NodeId>, usize)> {
+            assert_eq!(state.before(), "雪");
+            assert_eq!(state.trailing_text(), "雪");
+            Some((None, '§'.len_utf8()))
+        }
+    }
+
+    let mut md = MarkdownIt::new();
+    md.inline.add_rule::<CheckPrefix>();
+    let rules = md.inline.rules();
+    assert!(rules.leading_text_scanner());
+    for source in [" \t雪\t ", " \t雪§\t "] {
+        let mut document = Document::new(crate::document::Root::new());
+        #[cfg(feature = "sourcemap")]
+        let mapping: InlineMapping = vec![(0, 10)];
+        #[cfg(not(feature = "sourcemap"))]
+        let mapping = InlineMapping;
+        let nodes = InlineState::parse(&mut document, source.into(), mapping, &md, rules, None);
+        let &[text] = nodes.as_slice() else {
+            panic!("expected one text node");
+        };
+        assert_eq!(document.text(text), Some("雪"));
+        #[cfg(feature = "sourcemap")]
+        assert_eq!(
+            document.node(text).srcmap().unwrap().get_byte_offsets(),
+            (12, 15)
+        );
+    }
 }
