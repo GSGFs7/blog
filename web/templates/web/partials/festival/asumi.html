@@ -12,13 +12,15 @@
       <h2 class="inline-block text-5xl drop-shadow-lg sm:text-7xl">
         I&apos;m
         <span
-          class="inline-block bg-linear-to-b dark:from-blue-400 dark:to-[#0072F5] bg-clip-text text-6xl text-transparent sm:text-8xl"
+          class="bg-[linear-gradient(180deg,#ffd166,#ff7863_48%,#e03e52)] inline-block bg-clip-text text-6xl text-transparent sm:text-8xl"
         >
           {{ SITE_AUTHOR }}
         </span>
       </h2>
       <h2 class="text-3xl drop-shadow-lg sm:mt-4 sm:text-5xl">
-        Ciallo～(∠・ω< )⌒★
+        Ciallo～(∠・ω< )⌒<span
+          class="inline-block text-[#ffd166] [text-shadow:0_0_10px_rgb(255_209_102/0.55),0_0_22px_rgb(255_170_76/0.25)] motion-safe:animate-[christmas-hero-star-glow_3.6s_ease-in-out_infinite]"
+        >★</span>
       </h2>
 
       {# buttons #}
@@ -57,12 +59,91 @@
   {# Right #}
   <div class="relative mt-16 md:mt-16 items-center flex h-fit flex-5 flex-col px-8">
     <div class="relative isolate w-full cursor-pointer" data-click-swap="3" data-behavior="click-swap">
-      {% render_image "https://img.gsgfs.moe/images/raw/03/d2/03d29e6499436adc1beef3ddf2438c14b9e5e08904f334fed58ae105d3eee029.png" alt="asumi" class_name="motion-safe:[@media(hover:hover)]:transition-transform duration-200 ease-[ease] motion-safe:hover:scale-[1.03] relative z-10 block w-full aspect-square overflow-hidden rounded-lg shadow-lg bg-neutral-100 dark:bg-neutral-800" img_class="block h-full w-full object-cover" loading="eager" sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw" fetch_priority="high" data_click_swap_trigger="true" %}
+      <span
+        class="pointer-events-none absolute inset-[-10%] z-0 rounded-3xl bg-[radial-gradient(circle_at_55%_45%,rgb(255_190_120/0.34),rgb(245_102_114/0.2)_48%,transparent_74%)] blur-[26px]"
+        aria-hidden="true"
+      ></span>
+      {% render_image "https://img.gsgfs.moe/images/raw/03/d2/03d29e6499436adc1beef3ddf2438c14b9e5e08904f334fed58ae105d3eee029.png" alt="nikuman" class_name="motion-safe:[@media(hover:hover)]:transition-transform duration-200 ease-[ease] motion-safe:hover:scale-[1.03] relative z-10 block w-full aspect-square overflow-hidden rounded-lg shadow-lg bg-neutral-100 dark:bg-neutral-800" img_class="block h-full w-full object-cover" loading="eager" sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw" fetch_priority="high" data_click_swap_trigger="true" %}
+      <svg
+        class="pointer-events-none absolute -top-10 -right-10 z-20 size-30 select-none drop-shadow-[0_5px_12px_rgb(0_0_0/0.45)] sm:-top-12 sm:-right-12 sm:size-36"
+        viewBox="0 0 96 96"
+        fill="none"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <defs>
+          <linearGradient id="christmas-holly-leaf-a" x1="12" y1="22" x2="54" y2="44" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#3eb472" />
+            <stop offset="100%" stop-color="#1e6640" />
+          </linearGradient>
+          <linearGradient id="christmas-holly-leaf-b" x1="56" y1="44" x2="76" y2="84" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#34a165" />
+            <stop offset="100%" stop-color="#195937" />
+          </linearGradient>
+          <linearGradient id="christmas-holly-leaf-c" x1="58" y1="38" x2="80" y2="20" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#277a4d" />
+            <stop offset="100%" stop-color="#48c27d" />
+          </linearGradient>
+          <radialGradient id="christmas-holly-berry" cx="35%" cy="32%" r="68%">
+            <stop offset="0%" stop-color="#ff6b7a" />
+            <stop offset="55%" stop-color="#de2b44" />
+            <stop offset="100%" stop-color="#9e172c" />
+          </radialGradient>
+        </defs>
+        <path
+          d="M58 38 Q62 28 69 24 Q72 25 79 20 Q78 28 80 34 Q72 35 68 41 Q63 39 58 38 Z"
+          fill="url(#christmas-holly-leaf-c)"
+          stroke="#231f28"
+          stroke-width="2.2"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M60 37 Q69 30 76 23"
+          stroke="#7be0a3"
+          stroke-width="1.35"
+          stroke-linecap="round"
+          opacity="0.7"
+        />
+        <path
+          d="M54 42 Q46 31 38 24 Q33 27 25 20 Q20 25 12 24 Q17 32 16 39 Q26 38 32 45 Q42 42 54 42 Z"
+          fill="url(#christmas-holly-leaf-a)"
+          stroke="#231f28"
+          stroke-width="2.2"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M52 41 Q35 33 17 26"
+          stroke="#7be0a3"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          opacity="0.75"
+        />
+        <path
+          d="M56 44 Q67 49 74 56 Q71 63 78 70 Q73 76 72 84 Q63 79 56 80 Q57 70 50 64 Q54 54 56 44 Z"
+          fill="url(#christmas-holly-leaf-b)"
+          stroke="#231f28"
+          stroke-width="2.2"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M57 46 Q65 62 70 79"
+          stroke="#7be0a3"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          opacity="0.7"
+        />
+        <circle cx="51" cy="39" r="6.5" fill="url(#christmas-holly-berry)" stroke="#231f28" stroke-width="2.2" />
+        <circle cx="48.8" cy="36.8" r="1.7" fill="#ffe6e9" opacity="0.9" />
+        <circle cx="61" cy="40" r="6.5" fill="url(#christmas-holly-berry)" stroke="#231f28" stroke-width="2.2" />
+        <circle cx="58.8" cy="37.8" r="1.7" fill="#ffe6e9" opacity="0.9" />
+        <circle cx="55.5" cy="47.5" r="7" fill="url(#christmas-holly-berry)" stroke="#231f28" stroke-width="2.2" />
+        <circle cx="53.1" cy="45.1" r="1.85" fill="#ffe6e9" opacity="0.92" />
+      </svg>
       <div data-click-swap-from>
-        {% render_image "https://img.gsgfs.moe/images/raw/b1/a7/b1a7b8f2e04129c04d34c770429140bbe1e616562351dd8564b9df805a60f7b8.avif" alt="" class_name="pointer-events-none absolute z-20 -bottom-[28%] -left-[43%] block w-[85%] h-auto select-none" img_class="block h-auto w-full" loading="eager" sizes="(max-width: 768px) 90vw, (max-width: 1200px) 45vw, 30vw" %}
+        {% render_image "https://img.gsgfs.moe/images/raw/4a/93/4a93fcc58ca5fc3be5fa84601b3e1ba7bd2274bcadeaae70eaa212234611091d.png" alt="Asumi" class_name="pointer-events-none absolute z-20 -bottom-[34%] -left-[40%] block w-[85%] h-auto select-none" img_class="block h-auto w-full" loading="eager" sizes="(max-width: 768px) 90vw, (max-width: 1200px) 45vw, 30vw" %}
       </div>
       <div data-click-swap-to hidden>
-        {% render_image "https://img.gsgfs.moe/images/raw/f7/ae/f7ae09045a9e77497a2859b40c2413ca8a43ba243a1f00e15dc75c7bf24cc30c.webp" alt="" class_name="pointer-events-none absolute z-20 -bottom-[20%] -left-[30%] block w-[70%] h-auto select-none" img_class="block h-auto w-full" loading="lazy" sizes="(max-width: 768px) 90vw, (max-width: 1200px) 45vw, 30vw" %}
+        {% render_image "https://img.gsgfs.moe/images/raw/f7/ae/f7ae09045a9e77497a2859b40c2413ca8a43ba243a1f00e15dc75c7bf24cc30c.webp" alt="Holly" class_name="pointer-events-none absolute z-20 -bottom-[20%] -left-[30%] block w-[70%] h-auto select-none" img_class="block h-auto w-full" loading="lazy" sizes="(max-width: 768px) 90vw, (max-width: 1200px) 45vw, 30vw" %}
       </div>
     </div>
 
@@ -76,7 +157,7 @@
       <p
         class="absolute left-0 right-8 top-0 text-right text-sm leading-6 dark:text-gray-500"
       >
-        <span>肉まん~ 肉まん~ 肉まん~ 肉まん~ 肉まん~~</span>
+        <span>Merry Chrismas!</span>
       </p>
     </details>
   </div>
