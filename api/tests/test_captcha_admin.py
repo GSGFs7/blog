@@ -28,9 +28,10 @@ class CaptchaAdminTest(TestCase):
         response = self.client.get(self.url)
         self.assertContains(response, "<h1>Captcha</h1>", html=True)
         self.assertTemplateUsed(response, "admin/includes/fieldset.html")
+        payload = {"anonymous_mode": "pow"} | data
         return self.client.post(
             self.url,
-            data,
+            payload,
             headers={"X-CSRFToken": self.client.cookies["csrftoken"].value},
         )
 
@@ -44,10 +45,39 @@ class CaptchaAdminTest(TestCase):
     def test_saves_single_configuration(self):
         self.mark_verified()
         self.assertEqual(self.client.post(self.url, {"mode": "none"}).status_code, 403)
-        self.assertRedirects(self.post_settings({"mode": "none"}), self.url)
-        self.assertEqual(Captcha.objects.get().mode, "none")
-        self.assertRedirects(self.post_settings({"mode": "pow"}), self.url)
-        self.assertEqual(Captcha.objects.get().mode, "pow")
+        self.assertRedirects(
+            self.post_settings(
+                {
+                    "mode": "none",
+                    "allow_anonymous": "",
+                    "anonymous_mode": "none",
+                    "anonymous_require_review": "on",
+                }
+            ),
+            self.url,
+        )
+        current = Captcha.objects.get()
+        self.assertEqual(current.mode, "none")
+        self.assertFalse(current.allow_anonymous)
+        self.assertEqual(current.anonymous_mode, "none")
+        self.assertTrue(current.anonymous_require_review)
+
+        self.assertRedirects(
+            self.post_settings(
+                {
+                    "mode": "pow",
+                    "allow_anonymous": "on",
+                    "anonymous_mode": "pow",
+                    "anonymous_require_review": "",
+                }
+            ),
+            self.url,
+        )
+        current.refresh_from_db()
+        self.assertEqual(current.mode, "pow")
+        self.assertTrue(current.allow_anonymous)
+        self.assertEqual(current.anonymous_mode, "pow")
+        self.assertFalse(current.anonymous_require_review)
 
     def test_turnstile_requires_a_server_secret(self):
         self.mark_verified()
@@ -63,6 +93,59 @@ class CaptchaAdminTest(TestCase):
             "Required when Cloudflare Turnstile is enabled.",
         )
         self.assertFalse(Captcha.objects.exists())
+
+    def test_anonymous_turnstile_validates_config_and_preserves_secret(self):
+        self.mark_verified()
+        response = self.post_settings(
+            {
+                "mode": "none",
+                "anonymous_mode": "turnstile",
+                "turnstile_site_key": "",
+                "turnstile_secret": "",
+                "turnstile_hostnames": "",
+            }
+        )
+        for field in (
+            "turnstile_site_key",
+            "turnstile_secret",
+            "turnstile_hostnames",
+        ):
+            self.assertFormError(
+                response.context["form"],
+                field,
+                "Required when Cloudflare Turnstile is enabled.",
+            )
+        self.assertFalse(Captcha.objects.exists())
+
+        response = self.post_settings(
+            {
+                "mode": "none",
+                "allow_anonymous": "on",
+                "anonymous_mode": "turnstile",
+                "turnstile_site_key": "anon-site-key",
+                "turnstile_secret": "anon-secret",
+                "turnstile_hostnames": "blog.example.com",
+            }
+        )
+        self.assertRedirects(response, self.url)
+        current = Captcha.objects.get()
+        self.assertEqual(current.mode, "none")
+        self.assertEqual(current.anonymous_mode, "turnstile")
+        self.assertEqual(current.turnstile_secret, "anon-secret")
+
+        response = self.post_settings(
+            {
+                "mode": "none",
+                "allow_anonymous": "on",
+                "anonymous_mode": "turnstile",
+                "turnstile_site_key": "anon-site-key",
+                "turnstile_secret": "",
+                "turnstile_hostnames": "blog.example.com",
+            }
+        )
+        self.assertRedirects(response, self.url)
+        current.refresh_from_db()
+        self.assertEqual(current.turnstile_secret, "anon-secret")
 
     def test_turnstile_secret_is_encrypted_and_write_only(self):
         self.mark_verified()

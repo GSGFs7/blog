@@ -1,6 +1,5 @@
 import logging
 
-from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from django.utils.html import escape
 from ninja import Router, Status
@@ -25,7 +24,6 @@ from api.schemas.comment import (
 )
 from api.services.comment_pow import CommentPoW
 from api.services.turnstile import Turnstile, TurnstileUnavailable
-from api.tasks import mail_admins_task
 from core.request import get_client_ip
 
 router = Router()
@@ -153,15 +151,6 @@ async def _complete_captcha(
     return None
 
 
-async def _notify_new_comment(comment_id: int, post_title: str) -> None:
-    try:
-        await sync_to_async(mail_admins_task.delay)(
-            "had a new comment", f"had a new comment in post '{post_title}'"
-        )
-    except Exception:
-        logger.exception("Could not enqueue notification for comment %s", comment_id)
-
-
 @router.post(
     "/browser/new",
     auth=oauth_session,
@@ -221,7 +210,6 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
         post=post,
         guest_id=identity.guest_id,
     )
-    await _notify_new_comment(comment.pk, post.title)
 
     return Status(201, {"id": comment.pk})
 
@@ -234,7 +222,8 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
 async def get_comment(request, comment_id: int):
     try:
         return await Comment.objects.select_related("guest", "guest__avatar").aget(
-            pk=comment_id
+            pk=comment_id,
+            status=Comment.Status.PUBLISHED,
         )
     except Comment.DoesNotExist:
         return Status(404, {"message": "Not found"})
@@ -254,9 +243,12 @@ async def get_comment_ids_from_post(request, post_id: int):
             return Status(404, {"message": "Post not found"})
         comment_ids = [
             i
-            async for i in Comment.objects.filter(post_id=post_id).values_list(
-                "id", flat=True
+            async for i in Comment.objects.filter(
+                post_id=post_id,
+                status=Comment.Status.PUBLISHED,
             )
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
         ]
         return Status(200, {"ids": comment_ids})
     except Exception as e:
@@ -282,7 +274,12 @@ async def get_all_comment_from_post(request, post_id: int):
             post_comment
             async for post_comment in Comment.objects.select_related(
                 "guest", "guest__avatar"
-            ).filter(post_id=post_id)
+            )
+            .filter(
+                post_id=post_id,
+                status=Comment.Status.PUBLISHED,
+            )
+            .order_by("created_at", "id")
         ]
         return Status(200, {"comments": comments})
     except Exception as e:
@@ -313,11 +310,6 @@ async def new_comment(request, body: NewCommentSchema):
             comment.browser_version = body.metadata.browser_version
             comment.platform = body.metadata.platform
             await comment.asave()
-
-        # tall admin had a new comment
-        mail_admins_task.delay(
-            "had a new comment", f"had a new comment in post '{post.title}'"
-        )
 
         return Status(200, {"id": comment.pk})  # pk = id
     except Post.DoesNotExist:

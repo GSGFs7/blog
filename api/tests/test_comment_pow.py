@@ -63,9 +63,7 @@ class BrowserCommentTest(TestCase):
         cache.clear()
         self.client, self.headers = self.make_client()
         self.enterContext(patch.object(CommentPoW, "CHALLENGE_DIFFICULTY", 8))
-        self.notify = self.enterContext(
-            patch("api.routers.comment.mail_admins_task.delay")
-        )
+        self.notify = self.enterContext(patch("api.tasks.mail_admins_task.delay"))
 
     def make_client(self, authenticated=True):
         client = Client(enforce_csrf_checks=True)
@@ -113,7 +111,7 @@ class BrowserCommentTest(TestCase):
         self.assertEqual(comment.content, "&lt;em&gt;hello &amp; goodbye&lt;/em&gt;")
         self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
         self.assertEqual(Comment.objects.count(), 1)
-        self.notify.assert_called_once()
+        self.notify.assert_not_called()
 
     def test_get_current_captcha_mode_requires_oauth_and_disables_caching(self):
         anonymous, _ = self.make_client(authenticated=False)

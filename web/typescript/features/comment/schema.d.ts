@@ -2,8 +2,9 @@ export interface CommentListItem {
   id: number;
   content: string;
   post_id: number;
-  guest_id: string;
+  author_key: string | null;
   guest_name: string;
+  is_anonymous: boolean;
   created_at: string;
   updated_at: string;
   avatar: string;

@@ -10,8 +10,9 @@ test("renders image when avatar exists and fallback initial when avatar is empty
       id: 1,
       content: "<p>With avatar</p>",
       post_id: 7,
-      guest_id: "00000000-0000-0000-0000-000000000001",
+      author_key: "0123456789abcdef",
       guest_name: "Alice",
+      is_anonymous: false,
       created_at: "2026-11-27T00:00:00Z",
       updated_at: "2026-11-27T00:00:00Z",
       avatar: "https://img.gsgfs.moe/avatars/aa/bb/aabb.webp",
@@ -20,8 +21,9 @@ test("renders image when avatar exists and fallback initial when avatar is empty
       id: 2,
       content: "<p>Without avatar</p>",
       post_id: 7,
-      guest_id: "00000000-0000-0000-0000-000000000002",
+      author_key: "fedcba9876543210",
       guest_name: "bob",
+      is_anonymous: false,
       created_at: "2026-11-27T00:00:00Z",
       updated_at: "2026-11-27T00:00:00Z",
       avatar: "",
@@ -30,8 +32,9 @@ test("renders image when avatar exists and fallback initial when avatar is empty
       id: 3,
       content: "<p>Whitespace avatar</p>",
       post_id: 7,
-      guest_id: "00000000-0000-0000-0000-000000000003",
+      author_key: "abcdef0123456789",
       guest_name: "   ",
+      is_anonymous: false,
       created_at: "2026-11-27T00:00:00Z",
       updated_at: "2026-11-27T00:00:00Z",
       avatar: "   ",
@@ -55,14 +58,15 @@ test("renders image when avatar exists and fallback initial when avatar is empty
   expect(screen.getByText("A")).toBeInTheDocument();
 });
 
-test("merges consecutive comments from the same guest under one avatar", () => {
+test("merges consecutive comments from the same author key and never merges anonymous comments", () => {
   const comments = [
     {
       id: 1,
       content: "<p>First</p>",
       post_id: 7,
-      guest_id: "00000000-0000-0000-0000-000000000001",
+      author_key: "0123456789abcdef",
       guest_name: "Alice",
+      is_anonymous: false,
       created_at: "2026-11-27T00:00:00Z",
       updated_at: "2026-11-27T00:00:00Z",
       avatar: "https://img.gsgfs.moe/avatars/alice.webp",
@@ -71,8 +75,9 @@ test("merges consecutive comments from the same guest under one avatar", () => {
       id: 2,
       content: "<p>Second</p>",
       post_id: 7,
-      guest_id: "00000000-0000-0000-0000-000000000001",
+      author_key: "0123456789abcdef",
       guest_name: "Alice",
+      is_anonymous: false,
       created_at: "2026-11-27T00:05:00Z",
       updated_at: "2026-11-27T00:05:00Z",
       avatar: "https://img.gsgfs.moe/avatars/alice.webp",
@@ -81,20 +86,46 @@ test("merges consecutive comments from the same guest under one avatar", () => {
       id: 3,
       content: "<p>Third</p>",
       post_id: 7,
-      guest_id: "00000000-0000-0000-0000-000000000002",
+      author_key: "fedcba9876543210",
       guest_name: "Bob",
+      is_anonymous: false,
       created_at: "2026-11-27T00:10:00Z",
       updated_at: "2026-11-27T00:10:00Z",
       avatar: "https://img.gsgfs.moe/avatars/bob.webp",
     },
+    {
+      id: 4,
+      content: "<p>Anon 1</p>",
+      post_id: 7,
+      author_key: null,
+      guest_name: "",
+      is_anonymous: true,
+      created_at: "2026-11-27T00:15:00Z",
+      updated_at: "2026-11-27T00:15:00Z",
+      avatar: "",
+    },
+    {
+      id: 5,
+      content: "<p>Anon 2</p>",
+      post_id: 7,
+      author_key: null,
+      guest_name: "",
+      is_anonymous: true,
+      created_at: "2026-11-27T00:20:00Z",
+      updated_at: "2026-11-27T00:20:00Z",
+      avatar: "",
+    },
   ];
 
-  render(() => <CommentList comments={comments} />);
+  const { container } = render(() => <CommentList comments={comments} />);
 
   expect(screen.getByText("First")).toBeInTheDocument();
   expect(screen.getAllByAltText("Alice's avatar")).toHaveLength(1);
   expect(screen.getAllByAltText("Bob's avatar")).toHaveLength(1);
+  expect(container.querySelectorAll(".comment-list__group")).toHaveLength(4);
   expect(screen.getByText("#1")).toBeInTheDocument();
   expect(screen.getByText("#2")).toBeInTheDocument();
   expect(screen.getByText("#3")).toBeInTheDocument();
+  expect(screen.getByText("#4")).toBeInTheDocument();
+  expect(screen.getByText("#5")).toBeInTheDocument();
 });

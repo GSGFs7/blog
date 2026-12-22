@@ -11,6 +11,13 @@ class Captcha(models.Model):
 
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     mode = models.CharField(max_length=9, choices=Mode.choices, default=Mode.POW)
+
+    allow_anonymous = models.BooleanField(default=True)
+    anonymous_mode = models.CharField(
+        max_length=9, choices=Mode.choices, default=Mode.POW
+    )
+    anonymous_require_review = models.BooleanField(default=False)
+
     turnstile_hostnames = models.CharField(max_length=1024, blank=True)
     turnstile_site_key = models.CharField(max_length=255, blank=True)
     turnstile_secret = FernetField(blank=True, default="")

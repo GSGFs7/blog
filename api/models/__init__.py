@@ -3,7 +3,7 @@ from .api_client import ApiClient, ApiClientCredential
 from .base import BaseModel
 from .captcha import Captcha
 from .category import Category
-from .comment import Comment
+from .comment import Comment, CommentBlock
 from .gal import Gal
 from .guest import Guest
 from .oauth import OAuthIdentity, OAuthProvider
@@ -23,6 +23,7 @@ __all__ = [
     "Tag",
     # comment
     "Comment",
+    "CommentBlock",
     "Captcha",
     # guest
     "Guest",

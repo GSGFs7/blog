@@ -12,7 +12,7 @@ interface CommentEntry {
 }
 
 interface CommentGroup {
-  guestId: string;
+  authorKey: string | null;
   guestName: string;
   avatar: string;
   entries: CommentEntry[];
@@ -35,8 +35,10 @@ function groupComments(items: readonly CommentListItem[]): CommentGroup[] {
     const last = groups[groups.length - 1];
     const sameAuthor =
       last &&
-      comment.guest_id !== "" &&
-      last.guestId === comment.guest_id &&
+      !comment.is_anonymous &&
+      comment.author_key !== null &&
+      comment.author_key !== "" &&
+      last.authorKey === comment.author_key &&
       last.guestName === comment.guest_name &&
       last.avatar === comment.avatar;
 
@@ -44,7 +46,7 @@ function groupComments(items: readonly CommentListItem[]): CommentGroup[] {
       last.entries.push({ comment, floor: i + 1 });
     } else {
       groups.push({
-        guestId: comment.guest_id,
+        authorKey: comment.author_key,
         guestName: comment.guest_name,
         avatar: comment.avatar,
         entries: [{ comment, floor: i + 1 }],

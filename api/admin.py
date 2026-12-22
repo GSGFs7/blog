@@ -3,6 +3,7 @@ from typing import Any
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
@@ -11,6 +12,7 @@ from api.models import (
     ApiClient,
     ApiClientCredential,
     Comment,
+    CommentBlock,
     Gal,
     Guest,
     OAuthIdentity,
@@ -179,15 +181,60 @@ class PostAdmin(admin.ModelAdmin):
     actions = [regenerate_content, make_published, make_draft]
 
 
+class AnonymousCommentFilter(admin.SimpleListFilter):
+    title = "author type"
+    parameter_name = "is_anonymous"
+
+    def lookups(self, request, model_admin):
+        return [
+            ("yes", "Anonymous"),
+            ("no", "OAuth"),
+        ]
+
+    def queryset(self, request, queryset):
+        if self.value() == "yes":
+            return queryset.filter(guest__isnull=True)
+        if self.value() == "no":
+            return queryset.filter(guest__isnull=False)
+        return queryset
+
+
 class CommentAdmin(admin.ModelAdmin):
     fieldsets = [
         (
             None,
             {
                 "fields": [
-                    "content",
                     "post",
                     "guest",
+                    "author_name",
+                    "content",
+                ]
+            },
+        ),
+        (
+            "Moderation",
+            {
+                "fields": [
+                    "status",
+                    "moderation_reason",
+                    "ip_hash",
+                ]
+            },
+        ),
+        (
+            "Rendering",
+            {
+                "fields": [
+                    "render_version",
+                    "content_html",
+                ]
+            },
+        ),
+        (
+            "Client Information",
+            {
+                "fields": [
                     "user_agent",
                     "OS",
                     "platform",
@@ -207,8 +254,141 @@ class CommentAdmin(admin.ModelAdmin):
         ),
     ]
 
+    readonly_fields = [
+        "created_at",
+        "updated_at",
+        "ip_hash",
+        "content_html",
+        "render_version",
+    ]
+    list_select_related = ["post", "guest"]
+    list_display = [
+        "author_display",
+        "is_anonymous_display",
+        "status",
+        "moderation_reason",
+        "post",
+        "content_preview",
+        "created_at",
+    ]
+    list_filter = ["status", AnonymousCommentFilter]
+    search_fields = [
+        "content",
+        "author_name",
+        "guest__name",
+        "moderation_reason",
+        "ip_hash",
+    ]
+    actions = ["approve_comments", "mark_as_spam", "mark_spam_and_block_ip"]
+
+    @admin.display(description="Author")
+    def author_display(self, obj: Comment) -> str:
+        if obj.guest_id is not None:
+            return obj.guest.name
+        return obj.author_name or "(Anonymous)"
+
+    @admin.display(boolean=True, description="Anonymous")
+    def is_anonymous_display(self, obj: Comment) -> bool:
+        return obj.is_anonymous
+
+    @admin.display(description="Content")
+    def content_preview(self, obj: Comment) -> str:
+        return obj.content[:40]
+
+    @admin.action(permissions=["change"], description="Approve selected comments")
+    def approve_comments(self, request, queryset):
+        updated = queryset.update(status=Comment.Status.PUBLISHED)
+        self.message_user(request, f"Approved {updated} comment(s).")
+
+    @admin.action(permissions=["change"], description="Mark selected comments as spam")
+    def mark_as_spam(self, request, queryset):
+        updated = queryset.update(status=Comment.Status.SPAM)
+        self.message_user(request, f"Marked {updated} comment(s) as spam.")
+
+    def has_block_ip_permission(self, request):
+        block_admin = self.admin_site.get_model_admin(CommentBlock)
+        return (
+            self.has_change_permission(request)
+            and block_admin.has_add_permission(request)
+            and block_admin.has_change_permission(request)
+        )
+
+    @admin.action(
+        permissions=["block_ip"],
+        description="Mark as spam and block anonymous IP hash",
+    )
+    def mark_spam_and_block_ip(self, request, queryset):
+        reason = "Blocked from comment moderation"
+        now = timezone.now()
+        with transaction.atomic():
+            ip_hashes = list(
+                queryset.filter(guest__isnull=True)
+                .exclude(ip_hash="")
+                .order_by()
+                .values_list("ip_hash", flat=True)
+                .distinct()
+            )
+            updated = queryset.update(status=Comment.Status.SPAM)
+            if ip_hashes:
+                CommentBlock.objects.bulk_create(
+                    [
+                        CommentBlock(ip_hash=ip_hash, reason=reason)
+                        for ip_hash in ip_hashes
+                    ],
+                    ignore_conflicts=True,
+                )
+                CommentBlock.objects.filter(
+                    ip_hash__in=ip_hashes,
+                    expires_at__lte=now,
+                ).update(expires_at=None, reason=reason)
+                CommentBlock.invalidate_cache_on_commit(ip_hashes)
+        self.message_user(
+            request,
+            (
+                f"Marked {updated} comment(s) as spam and blocked "
+                f"{len(ip_hashes)} IP hash(es)."
+            ),
+        )
+
+
+class CommentBlockAdmin(admin.ModelAdmin):
+    list_display = [
+        "ip_hash",
+        "reason",
+        "expires_at",
+        "is_active_display",
+        "created_at",
+        "updated_at",
+    ]
+    search_fields = ["ip_hash", "reason"]
     readonly_fields = ["created_at", "updated_at"]
-    list_display = ["content", "post", "guest", "created_at", "updated_at"]
+
+    @admin.display(boolean=True, description="Active")
+    def is_active_display(self, obj: CommentBlock) -> bool:
+        return obj.expires_at is None or obj.expires_at > timezone.now()
+
+    def save_model(self, request, obj, form, change):
+        ip_hashes = {obj.ip_hash}
+        if change and obj.pk is not None:
+            previous = (
+                CommentBlock.objects.filter(pk=obj.pk)
+                .values_list("ip_hash", flat=True)
+                .first()
+            )
+            if previous:
+                ip_hashes.add(previous)
+        super().save_model(request, obj, form, change)
+        CommentBlock.invalidate_cache_on_commit(ip_hashes)
+
+    def delete_model(self, request, obj):
+        ip_hash = obj.ip_hash
+        super().delete_model(request, obj)
+        CommentBlock.invalidate_cache_on_commit([ip_hash])
+
+    def delete_queryset(self, request, queryset):
+        ip_hashes = list(queryset.values_list("ip_hash", flat=True))
+        super().delete_queryset(request, queryset)
+        CommentBlock.invalidate_cache_on_commit(ip_hashes)
 
 
 class GalAdmin(admin.ModelAdmin):
@@ -537,6 +717,7 @@ class OAuthIdentityAdmin(admin.ModelAdmin):
 admin.site.register(Post, PostAdmin)
 admin.site.register(Guest, GuestAdmin)
 admin.site.register(Comment, CommentAdmin)
+admin.site.register(CommentBlock, CommentBlockAdmin)
 admin.site.register(Gal, GalAdmin)
 admin.site.register(Anime, AnimeAdmin)
 admin.site.register(ApiClient, ApiClientAdmin)
