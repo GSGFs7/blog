@@ -6,7 +6,7 @@
 {% block account_content %}
   <h1 class="text-2xl font-semibold text-white">Two-factor verification</h1>
 
-  <form method="post" class="mt-6 space-y-5" hx-boost="false">
+  <form method="post" class="mt-6 space-y-5" hx-boost="false" data-behavior="otp-verification">
     {% csrf_token %}
 
     {% if form.non_field_errors %}

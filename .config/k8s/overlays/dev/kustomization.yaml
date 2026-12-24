@@ -27,6 +27,18 @@ images:
 
 # Force local image pulling in dev (one patch per resource for precise targeting)
 patches:
+  - target:
+      kind: ConfigMap
+      name: blog-config
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: blog-config
+      data:
+        WEBAUTHN_RP_ID: "blog.local"
+        WEBAUTHN_EXPECTED_ORIGINS: "https://blog.local"
+
   # blog-pgbouncer Deployment
   - target:
       kind: Deployment

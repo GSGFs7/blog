@@ -8,10 +8,10 @@ Asynchronous Django + Django-Ninja + pgvector + Celery + HTMX/Native Navigation 
 
 ```bash
 # Setup: podman-compose up -d blog-postgres blog-redis
-uv run manage.py migrate                # Database migrations
-uv run manage.py test <test_label>      # Run affected tests (omit label for full suite)
-uv run ruff check --fix <paths>         # Lint affected Python files
-uv run ruff format <paths>              # Format affected Python files
+.venv/bin/python manage.py migrate # Database migrations
+.venv/bin/python manage.py test <test_label> # Run affected tests (omit label for full suite)
+ruff check --fix <paths> # Lint affected Python files
+ruff format <paths> # Format affected Python files
 ```
 
 ## Project Map

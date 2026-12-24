@@ -29,10 +29,52 @@
     </fieldset>
 
     <div class="submit-row">
-      <a class="button" href="{% url 'admin:account_replace_authenticator' %}">
-        {% if totp_devices %}Replace authenticator{% else %}Set up authenticator{% endif %}
-      </a>
+      {% if totp_devices %}
+        <a class="button" href="{% url 'admin:account_replace_authenticator' %}">Replace authenticator</a>
+      {% else %}
+        <a class="button" href="{% url 'accounts:setup' %}">Set up authenticator</a>
+      {% endif %}
     </div>
+
+    {% if passkeys or can_verify and passkeys_enabled %}
+      <fieldset class="module aligned">
+        <h2>Passkeys</h2>
+        {% if passkeys %}
+          {% for passkey in passkeys %}
+            <div class="form-row">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <strong>{{ passkey.name }}</strong>
+                  {% if current_device_id == passkey.persistent_id %}
+                    <span class="help">(Current session)</span>
+                  {% endif %}
+                  <div class="help">
+                    Added {{ passkey.created_at|date:"Y-m-d H:i" }}{% if passkey.last_used_at %} · Last used {{ passkey.last_used_at|date:"Y-m-d H:i" }}{% endif %}
+                  </div>
+                </div>
+                {% if can_verify and current_device_id != passkey.persistent_id %}
+                  <a class="deletelink" href="{% url 'admin:account_passkey_delete' passkey.pk %}">
+                    Remove
+                  </a>
+                {% endif %}
+              </div>
+            </div>
+          {% endfor %}
+        {% else %}
+          <div class="form-row">
+            <div>No passkeys registered.</div>
+          </div>
+        {% endif %}
+      </fieldset>
+    {% endif %}
+
+    {% if can_verify and passkeys_enabled %}
+      <div class="submit-row">
+        <a class="button" href="{% url 'admin:account_passkey_add' %}">
+          Add passkey
+        </a>
+      </div>
+    {% endif %}
 
     {% if totp_devices %}
       <fieldset class="module aligned">

@@ -17,6 +17,8 @@ patches:
       name: blog-config
     data:
       STATIC_URL: "https://static.gsgfs.moe/static/"
+      WEBAUTHN_RP_ID: "gsgfs.moe"
+      WEBAUTHN_EXPECTED_ORIGINS: "https://gsgfs.moe"
   target:
     kind: ConfigMap
     name: blog-config
