@@ -75,33 +75,24 @@ def mail_admins_task(subject: str, message: str):
 
 
 @shared_task
-@transaction.atomic
 def generate_post_chunks_embedding_task(post_id: int):
-    post = Post.objects.get(id=post_id)
-
-    # clean old chunk
-    post.chunks.all().delete()
-
-    text_chunks = chunk_text(post.content)
-
-    if not text_chunks:
+    posts = Post.objects.filter(pk=post_id).values_list("content", flat=True)
+    content = posts.first()
+    if content is None:
         return
 
-    model = get_ml_model()
-    vectors = model.embed_documents(text_chunks)
+    text_chunks = chunk_text(content)
+    vectors = get_ml_model().embed_documents(text_chunks) if text_chunks else []
+    new_chunks = [
+        PostChunk(post_id=post_id, content=text, embedding=vector, chunk_index=i)
+        for i, (text, vector) in enumerate(zip(text_chunks, vectors, strict=True))
+    ]
 
-    new_chunks = []
-    for i, (content, vector) in enumerate(zip(text_chunks, vectors, strict=True)):
-        new_chunks.append(
-            PostChunk(
-                post=post,
-                content=content,
-                embedding=vector,
-                chunk_index=i,
-            )
-        )
-
-    PostChunk.objects.bulk_create(new_chunks)
+    with transaction.atomic():
+        if posts.select_for_update().first() != content:
+            return
+        PostChunk.objects.filter(post_id=post_id).delete()
+        PostChunk.objects.bulk_create(new_chunks)
 
 
 @shared_task

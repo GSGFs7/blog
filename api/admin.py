@@ -1,9 +1,11 @@
+import logging
 from typing import Any
 
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
@@ -22,6 +24,8 @@ from api.models import (
 )
 from api.utils import chinese_slugify, extract_metadata, normalize_slug
 from api.widgets import MarkdownEditorWidget
+
+logger = logging.getLogger(__name__)
 
 
 class PostAdminForm(forms.ModelForm):
@@ -116,7 +120,7 @@ class PostAdminForm(forms.ModelForm):
 
 class PostAdmin(admin.ModelAdmin):
     form = PostAdminForm
-    readonly_fields = ["updated_at", "content_update_at"]
+    readonly_fields = ["updated_at", "content_update_at", "content_html", "toc"]
     list_display = [
         "title",
         "status",
@@ -163,14 +167,43 @@ class PostAdmin(admin.ModelAdmin):
     @admin.action(description="重新生成所选文章的所有生成内容")
     def regenerate_content(self, request, queryset):
         for post in queryset:
-            post.save()
+            post.save(regenerate=True)
         self.message_user(request, f"已重新生成 {queryset.count()} 篇文章的内容")
 
+    @admin.action(permissions=["change"], description="仅重新生成所选文章的向量")
+    def regenerate_embeddings(self, request, queryset):
+        from api.tasks import generate_post_chunks_embedding_task
+
+        queued = failed = 0
+        for post_id in queryset.values_list("pk", flat=True).iterator():
+            try:
+                generate_post_chunks_embedding_task.delay(post_id)
+            except Exception:
+                logger.exception("文章 %s 的向量生成任务提交失败", post_id)
+                failed += 1
+            else:
+                queued += 1
+
+        message = f"已提交 {queued} 篇文章的向量生成任务"
+        if failed:
+            self.message_user(
+                request, f"{message}，另有 {failed} 篇提交失败", messages.WARNING
+            )
+        else:
+            self.message_user(request, message)
+
     @admin.action(description="发布所选文章")
+    @transaction.atomic
     def make_published(self, request, queryset):
-        updated = queryset.exclude(status="published").update(
-            status="published", published_at=timezone.now()
+        drafts = queryset.exclude(status="published")
+        incomplete = drafts.filter(
+            Q(content_html__isnull=True)
+            | Q(toc__isnull=True)
+            | Q(tokenized_content__isnull=True)
         )
+        for post in incomplete.select_for_update():
+            post.save(update_fields=["content"])
+        updated = drafts.update(status="published", published_at=timezone.now())
         self.message_user(request, f"已成功发布 {updated} 篇文章")
 
     @admin.action(description="取消发布所选文章（设为草稿）")
@@ -178,7 +211,7 @@ class PostAdmin(admin.ModelAdmin):
         updated = queryset.update(status="draft", published_at=None)
         self.message_user(request, f"已成功将 {updated} 篇文章设为草稿")
 
-    actions = [regenerate_content, make_published, make_draft]
+    actions = [regenerate_content, regenerate_embeddings, make_published, make_draft]
 
 
 class AnonymousCommentFilter(admin.SimpleListFilter):

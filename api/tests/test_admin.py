@@ -1,8 +1,8 @@
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.core.cache import cache
 from django.db import transaction
 from django.test import RequestFactory, TestCase, override_settings
@@ -28,6 +28,51 @@ from api.models import (
 
 
 class TestPostAdmin(TestCase):
+    def test_regenerate_embeddings_only_queues_selected_posts(self):
+        first, second, _ = [
+            Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
+        ]
+        selected = Post.objects.filter(pk__in=[first.pk, second.pk]).order_by("pk")
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().post("/admin/api/post/")
+        with (
+            patch("api.tasks.generate_post_chunks_embedding_task.delay") as delay,
+            patch.object(Post, "save") as save,
+            patch.object(model_admin, "message_user") as message_user,
+        ):
+            model_admin.regenerate_embeddings(request, selected)
+            self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+            message_user.assert_called_once_with(
+                request, "已提交 2 篇文章的向量生成任务"
+            )
+            delay.reset_mock()
+            message_user.reset_mock()
+            delay.side_effect = [ConnectionError(), None]
+            with self.assertLogs("api.admin", level="ERROR"):
+                model_admin.regenerate_embeddings(request, selected)
+            self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+            message_user.assert_called_once_with(
+                request,
+                "已提交 1 篇文章的向量生成任务，另有 1 篇提交失败",
+                messages.WARNING,
+            )
+            save.assert_not_called()
+
+    def test_make_published_repairs_missing_html(self):
+        post = Post.objects.create(title="Incomplete article", content="# Body")
+        original_time = post.content_update_at
+        selected = Post.objects.filter(pk=post.pk)
+        selected.update(content_html=None)
+        model_admin = PostAdmin(Post, admin.site)
+        with patch.object(model_admin, "message_user"):
+            model_admin.make_published(
+                RequestFactory().post("/admin/api/post/"), selected
+            )
+        post.refresh_from_db()
+        self.assertEqual(post.status, "published")
+        self.assertIn("Body", post.content_html)
+        self.assertEqual(post.content_update_at, original_time)
+
     def test_make_published_preserves_existing_publication_time(self):
         original_published_at = timezone.now() - timedelta(days=30)
         published_post = Post.objects.create(
