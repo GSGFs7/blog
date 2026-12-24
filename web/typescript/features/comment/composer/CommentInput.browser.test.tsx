@@ -5,47 +5,12 @@ import { userEvent } from "vitest/browser";
 import { oauthSession } from "@/features/auth/session";
 
 import { CommentInput } from "./CommentInput";
-import { solveCommentChallenge } from "./pow";
 
 afterEach(() => {
   cleanup();
   oauthSession.reset();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
   document.cookie = "csrftoken=; Max-Age=0; path=/";
-});
-
-test("finds the Python-compatible nonce when WebAssembly is unavailable inside the worker", async () => {
-  const NativeWorker = Worker;
-  vi.stubGlobal(
-    "Worker",
-    class extends NativeWorker {
-      private readonly bootstrap: string;
-
-      constructor(url: string | URL, options?: WorkerOptions) {
-        const workerUrl = new URL(url, location.href).href;
-        const bootstrap = URL.createObjectURL(
-          new Blob([`import ${JSON.stringify(workerUrl)}; globalThis.WebAssembly = undefined;`], {
-            type: "text/javascript",
-          }),
-        );
-        super(bootstrap, options);
-        this.bootstrap = bootstrap;
-      }
-
-      terminate() {
-        super.terminate();
-        URL.revokeObjectURL(this.bootstrap);
-      }
-    },
-  );
-
-  await expect(
-    solveCommentChallenge(
-      { token: "pow-test".repeat(35), difficulty: 20, expires_at: Date.now() / 1000 + 120 },
-      new AbortController().signal,
-    ),
-  ).resolves.toBe(140533);
 });
 
 test("requires explicit verification before posting a comment", async () => {

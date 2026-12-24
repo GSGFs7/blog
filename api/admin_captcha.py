@@ -18,6 +18,9 @@ class CaptchaForm(forms.ModelForm):
         model = Captcha
         fields = (
             "mode",
+            "allow_anonymous",
+            "anonymous_mode",
+            "anonymous_require_review",
             "turnstile_site_key",
             "turnstile_secret",
             "turnstile_hostnames",
@@ -54,7 +57,11 @@ class CaptchaForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
-        if cleaned.get("mode") == Captcha.Mode.TURNSTILE:
+        uses_turnstile = Captcha.Mode.TURNSTILE in {
+            cleaned.get("mode"),
+            cleaned.get("anonymous_mode"),
+        }
+        if uses_turnstile:
             for field in ("turnstile_site_key", "turnstile_hostnames"):
                 if field in cleaned and not cleaned[field]:
                     self.add_error(

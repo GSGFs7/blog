@@ -17,6 +17,8 @@ patches:
       name: blog-config
     data:
       STATIC_URL: "https://static.gsgfs.moe/static/"
+      WEBAUTHN_RP_ID: "gsgfs.moe"
+      WEBAUTHN_EXPECTED_ORIGINS: "https://gsgfs.moe"
   target:
     kind: ConfigMap
     name: blog-config
@@ -25,13 +27,13 @@ patches:
 images:
 - name: blog-app
   newName: registry.gsgfs.sh/blog-app
-  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
+  newTag: 5341afdc72eb84e5e6b2296fcd492f223a2ce1e8
 - name: blog-backup
   newName: registry.gsgfs.sh/blog-backup
-  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
+  newTag: 5341afdc72eb84e5e6b2296fcd492f223a2ce1e8
 - name: blog-model-downloader
   newName: registry.gsgfs.sh/blog-model-downloader
-  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
+  newTag: 5341afdc72eb84e5e6b2296fcd492f223a2ce1e8
 - name: blog-pgbouncer
   newName: registry.gsgfs.sh/blog-pgbouncer
-  newTag: d9dfb5fc6feaae4f102b594c8f0fc149c9899464
+  newTag: 5341afdc72eb84e5e6b2296fcd492f223a2ce1e8

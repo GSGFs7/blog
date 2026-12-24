@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::builder::{build, build_text};
+use crate::comment::{self, PyCommentRenderPlan};
 use crate::error::MarkdownError;
 use crate::frontmatter;
 use crate::image_optimizer::extract_checksum;
@@ -36,6 +37,18 @@ impl PyMarkdownIt {
         let src = src.to_owned();
         py.detach(|| crate::text::extract(&self.text_parser.parse(&src)))
             .map_err(|_| MarkdownError::TextExtractionFailed.into_pyerr())
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (src, *, site_origins = Vec::new()))]
+    fn prepare_comment(
+        py: Python<'_>,
+        src: &str,
+        site_origins: Vec<String>,
+    ) -> PyResult<PyCommentRenderPlan> {
+        let src = src.to_owned();
+        py.detach(|| comment::prepare_comment(&src, &site_origins))
+            .map_err(MarkdownError::into_pyerr)
     }
 
     #[pyo3(signature = (src, *, include_toc = false, include_frontmatter = false, image_picture_source_prefixes = Vec::new()))]

@@ -1,16 +1,21 @@
+import logging
 from typing import Any
 
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
+from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import (
     Anime,
     ApiClient,
     ApiClientCredential,
     Comment,
+    CommentBlock,
     Gal,
     Guest,
     OAuthIdentity,
@@ -20,6 +25,8 @@ from api.models import (
 )
 from api.utils import chinese_slugify, extract_metadata, normalize_slug
 from api.widgets import MarkdownEditorWidget
+
+logger = logging.getLogger(__name__)
 
 
 class PostAdminForm(forms.ModelForm):
@@ -114,7 +121,7 @@ class PostAdminForm(forms.ModelForm):
 
 class PostAdmin(admin.ModelAdmin):
     form = PostAdminForm
-    readonly_fields = ["updated_at", "content_update_at"]
+    readonly_fields = ["updated_at", "content_update_at", "content_html", "toc"]
     list_display = [
         "title",
         "status",
@@ -161,14 +168,43 @@ class PostAdmin(admin.ModelAdmin):
     @admin.action(description="重新生成所选文章的所有生成内容")
     def regenerate_content(self, request, queryset):
         for post in queryset:
-            post.save()
+            post.save(regenerate=True)
         self.message_user(request, f"已重新生成 {queryset.count()} 篇文章的内容")
 
+    @admin.action(permissions=["change"], description="仅重新生成所选文章的向量")
+    def regenerate_embeddings(self, request, queryset):
+        from api.tasks import generate_post_chunks_embedding_task
+
+        queued = failed = 0
+        for post_id in queryset.values_list("pk", flat=True).iterator():
+            try:
+                generate_post_chunks_embedding_task.delay(post_id)
+            except Exception:
+                logger.exception("文章 %s 的向量生成任务提交失败", post_id)
+                failed += 1
+            else:
+                queued += 1
+
+        message = f"已提交 {queued} 篇文章的向量生成任务"
+        if failed:
+            self.message_user(
+                request, f"{message}，另有 {failed} 篇提交失败", messages.WARNING
+            )
+        else:
+            self.message_user(request, message)
+
     @admin.action(description="发布所选文章")
+    @transaction.atomic
     def make_published(self, request, queryset):
-        updated = queryset.exclude(status="published").update(
-            status="published", published_at=timezone.now()
+        drafts = queryset.exclude(status="published")
+        incomplete = drafts.filter(
+            Q(content_html__isnull=True)
+            | Q(toc__isnull=True)
+            | Q(tokenized_content__isnull=True)
         )
+        for post in incomplete.select_for_update():
+            post.save(update_fields=["content"])
+        updated = drafts.update(status="published", published_at=timezone.now())
         self.message_user(request, f"已成功发布 {updated} 篇文章")
 
     @admin.action(description="取消发布所选文章（设为草稿）")
@@ -176,18 +212,94 @@ class PostAdmin(admin.ModelAdmin):
         updated = queryset.update(status="draft", published_at=None)
         self.message_user(request, f"已成功将 {updated} 篇文章设为草稿")
 
-    actions = [regenerate_content, make_published, make_draft]
+    actions = [regenerate_content, regenerate_embeddings, make_published, make_draft]
+
+
+class AnonymousCommentFilter(admin.SimpleListFilter):
+    title = "author type"
+    parameter_name = "is_anonymous"
+
+    def lookups(self, request, model_admin):
+        return [
+            ("yes", "Anonymous"),
+            ("no", "OAuth"),
+        ]
+
+    def queryset(self, request, queryset):
+        if self.value() == "yes":
+            return queryset.filter(guest__isnull=True)
+        if self.value() == "no":
+            return queryset.filter(guest__isnull=False)
+        return queryset
+
+
+class CommentAdminForm(forms.ModelForm):
+    class Meta:
+        model = Comment
+        fields = "__all__"
+
+    def clean(self):
+        cleaned_data = super().clean()
+        self._comment_html = None
+        should_render = self.instance.pk is None or "content" in self.changed_data
+        if should_render and "content" in cleaned_data:
+            content = cleaned_data["content"]
+            if "\x00" in content:
+                self.add_error("content", "Comment content cannot contain null bytes.")
+                return cleaned_data
+            try:
+                comment_html = CommentMarkdown.render(content)
+                if comment_html:
+                    self._comment_html = comment_html
+                else:
+                    self.add_error("content", "Comment must contain visible text.")
+            except CommentTooComplexError as exc:
+                self.add_error("content", f"Comment content is too complex: {exc}")
+            except CommentRenderError:
+                logger.exception("Failed to render comment markdown in admin")
+                self.add_error("content", "Comment renderer temporarily unavailable.")
+        return cleaned_data
 
 
 class CommentAdmin(admin.ModelAdmin):
+    form = CommentAdminForm
     fieldsets = [
         (
             None,
             {
                 "fields": [
-                    "content",
                     "post",
+                    "root",
+                    "reply_to",
                     "guest",
+                    "author_name",
+                    "content",
+                ]
+            },
+        ),
+        (
+            "Moderation",
+            {
+                "fields": [
+                    "status",
+                    "moderation_reason",
+                    "ip_hash",
+                ]
+            },
+        ),
+        (
+            "Rendering",
+            {
+                "fields": [
+                    "render_version",
+                    "content_html",
+                ]
+            },
+        ),
+        (
+            "Client Information",
+            {
+                "fields": [
                     "user_agent",
                     "OS",
                     "platform",
@@ -207,8 +319,179 @@ class CommentAdmin(admin.ModelAdmin):
         ),
     ]
 
+    readonly_fields = [
+        "root",
+        "reply_to",
+        "created_at",
+        "updated_at",
+        "ip_hash",
+        "content_html",
+        "render_version",
+    ]
+    list_select_related = ["post", "guest"]
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None and "post" not in fields:
+            fields.append("post")
+        return fields
+
+    def save_model(self, request, obj, form, change):
+        comment_html = getattr(form, "_comment_html", None)
+        if comment_html is not None:
+            CommentMarkdown.apply(obj, comment_html)
+        elif form is None:
+            should_render = not change
+            if change and obj.pk is not None:
+                previous_content = (
+                    Comment.objects.filter(pk=obj.pk)
+                    .values_list("content", flat=True)
+                    .first()
+                )
+                should_render = previous_content != obj.content
+            if should_render:
+                CommentMarkdown.render_and_apply(obj)
+        super().save_model(request, obj, form, change)
+
+    list_display = [
+        "author_display",
+        "is_anonymous_display",
+        "status",
+        "moderation_reason",
+        "post",
+        "content_preview",
+        "created_at",
+    ]
+    list_filter = ["status", AnonymousCommentFilter]
+    search_fields = [
+        "content",
+        "author_name",
+        "guest__name",
+        "moderation_reason",
+        "ip_hash",
+    ]
+    actions = [
+        "approve_comments",
+        "mark_as_spam",
+        "mark_as_deleted",
+        "mark_spam_and_block_ip",
+    ]
+
+    @admin.display(description="Author")
+    def author_display(self, obj: Comment) -> str:
+        if obj.guest_id is not None:
+            return obj.guest.name
+        return obj.author_name or "(Anonymous)"
+
+    @admin.display(boolean=True, description="Anonymous")
+    def is_anonymous_display(self, obj: Comment) -> bool:
+        return obj.is_anonymous
+
+    @admin.display(description="Content")
+    def content_preview(self, obj: Comment) -> str:
+        return obj.content[:40]
+
+    @admin.action(permissions=["change"], description="Approve selected comments")
+    def approve_comments(self, request, queryset):
+        updated = queryset.update(status=Comment.Status.PUBLISHED)
+        self.message_user(request, f"Approved {updated} comment(s).")
+
+    @admin.action(permissions=["change"], description="Mark selected comments as spam")
+    def mark_as_spam(self, request, queryset):
+        updated = queryset.update(status=Comment.Status.SPAM)
+        self.message_user(request, f"Marked {updated} comment(s) as spam.")
+
+    @admin.action(
+        permissions=["change"], description="Mark selected comments as deleted"
+    )
+    def mark_as_deleted(self, request, queryset):
+        updated = queryset.update(status=Comment.Status.DELETED)
+        self.message_user(request, f"Marked {updated} comment(s) as deleted.")
+
+    def has_block_ip_permission(self, request):
+        block_admin = self.admin_site.get_model_admin(CommentBlock)
+        return (
+            self.has_change_permission(request)
+            and block_admin.has_add_permission(request)
+            and block_admin.has_change_permission(request)
+        )
+
+    @admin.action(
+        permissions=["block_ip"],
+        description="Mark as spam and block anonymous IP hash",
+    )
+    def mark_spam_and_block_ip(self, request, queryset):
+        reason = "Blocked from comment moderation"
+        now = timezone.now()
+        with transaction.atomic():
+            ip_hashes = list(
+                queryset.filter(guest__isnull=True)
+                .exclude(ip_hash="")
+                .order_by()
+                .values_list("ip_hash", flat=True)
+                .distinct()
+            )
+            updated = queryset.update(status=Comment.Status.SPAM)
+            if ip_hashes:
+                CommentBlock.objects.bulk_create(
+                    [
+                        CommentBlock(ip_hash=ip_hash, reason=reason)
+                        for ip_hash in ip_hashes
+                    ],
+                    ignore_conflicts=True,
+                )
+                CommentBlock.objects.filter(
+                    ip_hash__in=ip_hashes,
+                    expires_at__lte=now,
+                ).update(expires_at=None, reason=reason)
+                CommentBlock.invalidate_cache_on_commit(ip_hashes)
+        self.message_user(
+            request,
+            (
+                f"Marked {updated} comment(s) as spam and blocked "
+                f"{len(ip_hashes)} IP hash(es)."
+            ),
+        )
+
+
+class CommentBlockAdmin(admin.ModelAdmin):
+    list_display = [
+        "ip_hash",
+        "reason",
+        "expires_at",
+        "is_active_display",
+        "created_at",
+        "updated_at",
+    ]
+    search_fields = ["ip_hash", "reason"]
     readonly_fields = ["created_at", "updated_at"]
-    list_display = ["content", "post", "guest", "created_at", "updated_at"]
+
+    @admin.display(boolean=True, description="Active")
+    def is_active_display(self, obj: CommentBlock) -> bool:
+        return obj.expires_at is None or obj.expires_at > timezone.now()
+
+    def save_model(self, request, obj, form, change):
+        ip_hashes = {obj.ip_hash}
+        if change and obj.pk is not None:
+            previous = (
+                CommentBlock.objects.filter(pk=obj.pk)
+                .values_list("ip_hash", flat=True)
+                .first()
+            )
+            if previous:
+                ip_hashes.add(previous)
+        super().save_model(request, obj, form, change)
+        CommentBlock.invalidate_cache_on_commit(ip_hashes)
+
+    def delete_model(self, request, obj):
+        ip_hash = obj.ip_hash
+        super().delete_model(request, obj)
+        CommentBlock.invalidate_cache_on_commit([ip_hash])
+
+    def delete_queryset(self, request, queryset):
+        ip_hashes = list(queryset.values_list("ip_hash", flat=True))
+        super().delete_queryset(request, queryset)
+        CommentBlock.invalidate_cache_on_commit(ip_hashes)
 
 
 class GalAdmin(admin.ModelAdmin):
@@ -537,6 +820,7 @@ class OAuthIdentityAdmin(admin.ModelAdmin):
 admin.site.register(Post, PostAdmin)
 admin.site.register(Guest, GuestAdmin)
 admin.site.register(Comment, CommentAdmin)
+admin.site.register(CommentBlock, CommentBlockAdmin)
 admin.site.register(Gal, GalAdmin)
 admin.site.register(Anime, AnimeAdmin)
 admin.site.register(ApiClient, ApiClientAdmin)

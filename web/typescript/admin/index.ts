@@ -22,3 +22,9 @@ import { render } from "@solidjs/web";
     render(() => AdminPostEditor({ textarea: textareaForMarkdownEditor }), newDiv);
   }
 })();
+
+const passkeyRegister = document.querySelector<HTMLElement>("[data-admin-passkey-register]");
+if (passkeyRegister) {
+  const { mountAdminPasskeyRegister } = await import("./passkey");
+  mountAdminPasskeyRegister(passkeyRegister);
+}

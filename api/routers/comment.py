@@ -1,11 +1,13 @@
 import logging
 
 from asgiref.sync import sync_to_async
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Q
 from django.http import HttpRequest
-from django.utils.html import escape
 from ninja import Router, Status
 
 from api.auth import ApiClientAuth
+from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import Captcha, Comment, OAuthIdentity, Post
 from api.rate_limit import ais_rate_limited, rate_limit
 from api.routers.auth import oauth_session
@@ -25,11 +27,98 @@ from api.schemas.comment import (
 )
 from api.services.comment_pow import CommentPoW
 from api.services.turnstile import Turnstile, TurnstileUnavailable
-from api.tasks import mail_admins_task
 from core.request import get_client_ip
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+_PUBLISHED_COMMENT_FILTER = Q(status=Comment.Status.PUBLISHED) & (
+    Q(root__isnull=True)
+    | Q(root__status__in=(Comment.Status.PUBLISHED, Comment.Status.DELETED))
+)
+_HAS_PUBLISHED_REPLIES = Exists(
+    Comment.objects.filter(
+        post_id=OuterRef("post_id"),
+        root_id=OuterRef("pk"),
+        status=Comment.Status.PUBLISHED,
+    )
+)
+_VISIBLE_COMMENT_FILTER = _PUBLISHED_COMMENT_FILTER | (
+    Q(root__isnull=True, status=Comment.Status.DELETED) & _HAS_PUBLISHED_REPLIES
+)
+
+
+def _visible_comments_for_response():
+    return (
+        Comment.objects.filter(_VISIBLE_COMMENT_FILTER)
+        .select_related("guest__avatar", "reply_to__guest")
+        .only(
+            "id",
+            "content",
+            "content_html",
+            "render_version",
+            "post_id",
+            "root_id",
+            "status",
+            "author_name",
+            "created_at",
+            "updated_at",
+            "guest__name",
+            "guest__avatar__file",
+            "reply_to__status",
+            "reply_to__author_name",
+            "reply_to__guest__name",
+        )
+    )
+
+
+async def _resolve_reply_target(
+    post_id: int, reply_to_id: int | None
+) -> tuple[int | None, int | None, Status | None]:
+    if reply_to_id is None:
+        return None, None, None
+
+    target = (
+        await Comment.objects.filter(_VISIBLE_COMMENT_FILTER)
+        .filter(pk=reply_to_id, post_id=post_id)
+        .only("id", "root_id")
+        .afirst()
+    )
+    if target is None:
+        return None, None, Status(404, {"message": "Reply target not found"})
+
+    root_id = target.root_id if target.root_id is not None else target.pk
+    return root_id, target.pk, None
+
+
+def _lock_visible_reply_target(comment: Comment) -> bool:
+    locked = Comment.objects.select_for_update().filter(post_id=comment.post_id)
+    rows = {
+        row.pk: row
+        for row in locked.filter(pk__in=[comment.root_id, comment.reply_to_id])
+        .only("id", "root_id", "status")
+        .order_by("pk")
+    }
+    root = rows.get(comment.root_id)
+    target = rows.get(comment.reply_to_id)
+    if root is None or root.root_id is not None or target is None:
+        return False
+    if root.status not in (Comment.Status.PUBLISHED, Comment.Status.DELETED):
+        return False
+    if target != root:
+        return target.root_id == root.pk and target.status == Comment.Status.PUBLISHED
+    if root.status == Comment.Status.DELETED:
+        return locked.filter(root_id=root.pk, status=Comment.Status.PUBLISHED).exists()
+    return True
+
+
+@sync_to_async
+@transaction.atomic
+def _create_comment(comment: Comment, success_status: int) -> Status:
+    if comment.reply_to_id is not None and not _lock_visible_reply_target(comment):
+        return Status(404, {"message": "Reply target not found"})
+    comment.save(force_insert=True)
+    return Status(success_status, {"id": comment.pk})
 
 
 @router.get(
@@ -153,15 +242,6 @@ async def _complete_captcha(
     return None
 
 
-async def _notify_new_comment(comment_id: int, post_title: str) -> None:
-    try:
-        await sync_to_async(mail_admins_task.delay)(
-            "had a new comment", f"had a new comment in post '{post_title}'"
-        )
-    except Exception:
-        logger.exception("Could not enqueue notification for comment %s", comment_id)
-
-
 @router.post(
     "/browser/new",
     auth=oauth_session,
@@ -207,6 +287,10 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     if post is None:
         return Status(404, {"message": "Post not found"})
 
+    root_id, reply_to_id, error = await _resolve_reply_target(post.pk, body.reply_to_id)
+    if error is not None:
+        return error
+
     error = await _complete_captcha(
         captcha,
         body,
@@ -216,14 +300,27 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     if error is not None:
         return error
 
-    comment = await Comment.objects.acreate(
-        content=escape(content),
+    try:
+        comment_html = await CommentMarkdown.arender(content)
+    except CommentTooComplexError:
+        return Status(400, {"message": "Comment content is too complex"})
+    except CommentRenderError:
+        logger.exception("Failed to render browser comment markdown")
+        return Status(503, {"message": "Comment renderer temporarily unavailable"})
+
+    if not comment_html:
+        return Status(400, {"message": "Invalid comment content"})
+
+    comment = Comment(
+        content=content,
         post=post,
         guest_id=identity.guest_id,
+        root_id=root_id,
+        reply_to_id=reply_to_id,
     )
-    await _notify_new_comment(comment.pk, post.title)
+    CommentMarkdown.apply(comment, comment_html)
 
-    return Status(201, {"id": comment.pk})
+    return await _create_comment(comment, 201)
 
 
 # get comment from id
@@ -233,9 +330,7 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
 )
 async def get_comment(request, comment_id: int):
     try:
-        return await Comment.objects.select_related("guest", "guest__avatar").aget(
-            pk=comment_id
-        )
+        return await _visible_comments_for_response().aget(pk=comment_id)
     except Comment.DoesNotExist:
         return Status(404, {"message": "Not found"})
     except Exception as e:
@@ -254,9 +349,12 @@ async def get_comment_ids_from_post(request, post_id: int):
             return Status(404, {"message": "Post not found"})
         comment_ids = [
             i
-            async for i in Comment.objects.filter(post_id=post_id).values_list(
-                "id", flat=True
+            async for i in Comment.objects.filter(
+                _VISIBLE_COMMENT_FILTER,
+                post_id=post_id,
             )
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
         ]
         return Status(200, {"ids": comment_ids})
     except Exception as e:
@@ -280,9 +378,9 @@ async def get_all_comment_from_post(request, post_id: int):
 
         comments = [
             post_comment
-            async for post_comment in Comment.objects.select_related(
-                "guest", "guest__avatar"
-            ).filter(post_id=post_id)
+            async for post_comment in _visible_comments_for_response()
+            .filter(post_id=post_id)
+            .order_by("created_at", "id")
         ]
         return Status(200, {"comments": comments})
     except Exception as e:
@@ -292,7 +390,13 @@ async def get_all_comment_from_post(request, post_id: int):
 
 @router.post(
     "/new",
-    response={200: IdSchema, 404: MessageSchema, 500: MessageSchema},
+    response={
+        200: IdSchema,
+        400: MessageSchema,
+        404: MessageSchema,
+        500: MessageSchema,
+        503: MessageSchema,
+    },
     auth=ApiClientAuth("comment:create"),
 )
 async def new_comment(request, body: NewCommentSchema):
@@ -302,24 +406,36 @@ async def new_comment(request, body: NewCommentSchema):
             provider__provider_key=body.provider_key,
             user_id=body.user_id,
         )
-
-        comment = await Comment.objects.acreate(
-            content=body.content, post=post, guest=identity.guest
+        root_id, reply_to_id, error = await _resolve_reply_target(
+            post.pk, body.reply_to_id
         )
-        if body.metadata is not None:
-            comment.OS = body.metadata.OS
-            comment.user_agent = body.metadata.user_agent
-            comment.browser = body.metadata.browser
-            comment.browser_version = body.metadata.browser_version
-            comment.platform = body.metadata.platform
-            await comment.asave()
+        if error is not None:
+            return error
 
-        # tall admin had a new comment
-        mail_admins_task.delay(
-            "had a new comment", f"had a new comment in post '{post.title}'"
+        if "\x00" in body.content:
+            return Status(400, {"message": "Invalid comment content"})
+
+        try:
+            comment_html = await CommentMarkdown.arender(body.content)
+        except CommentTooComplexError:
+            return Status(400, {"message": "Comment content is too complex"})
+        except CommentRenderError:
+            logger.exception("Failed to render API client comment markdown")
+            return Status(503, {"message": "Comment renderer temporarily unavailable"})
+
+        if not comment_html:
+            return Status(400, {"message": "Invalid comment content"})
+
+        comment = Comment(
+            content=body.content,
+            post=post,
+            guest=identity.guest,
+            root_id=root_id,
+            reply_to_id=reply_to_id,
+            **(body.metadata.model_dump() if body.metadata else {}),
         )
-
-        return Status(200, {"id": comment.pk})  # pk = id
+        CommentMarkdown.apply(comment, comment_html)
+        return await _create_comment(comment, 200)
     except Post.DoesNotExist:
         return Status(404, {"message": "Post not found"})
     except OAuthIdentity.DoesNotExist:

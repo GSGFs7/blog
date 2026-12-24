@@ -13,3 +13,14 @@ build-backend = "maturin"
 python-source = "python"
 module-name = "markdown_it_rs_py._markdown_it_rs_py"
 features = ["extension-module"]
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "src/**/*.rs" },
+    { file = "python/**/*.py" },
+    { file = "upstream/Cargo.toml" },
+    { file = "upstream/src/**/*.rs" },
+]

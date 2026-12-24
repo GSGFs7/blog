@@ -1,6 +1,9 @@
 from typing import TypedDict
 
 from ._markdown_it_rs_py import (
+    CommentImage,
+    CommentLink,
+    CommentRenderPlan,
     MarkdownIt,
     RenderPlan,
 )
@@ -19,6 +22,9 @@ class ImageMetadata(_OptionalImageMetadata):
 
 
 __all__ = [
+    "CommentImage",
+    "CommentLink",
+    "CommentRenderPlan",
     "ImageMetadata",
     "MarkdownIt",
     "RenderPlan",

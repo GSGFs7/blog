@@ -47,6 +47,31 @@ class TwoFactorAdminSite(AdminSite):
                 name="account_replace_authenticator_qr",
             ),
             path(
+                "account/security/passkeys/add/",
+                self.admin_view(admin_views.add_passkey_view),
+                name="account_passkey_add",
+            ),
+            path(
+                "account/security/passkeys/register/",
+                self.admin_view(admin_views.register_passkey_view),
+                name="account_passkey_register",
+            ),
+            path(
+                "account/security/passkeys/register/options/",
+                self.admin_view(admin_views.register_passkey_options_view),
+                name="account_passkey_register_options",
+            ),
+            path(
+                "account/security/passkeys/register/verify/",
+                self.admin_view(admin_views.register_passkey_verify_view),
+                name="account_passkey_register_verify",
+            ),
+            path(
+                "account/security/passkeys/<int:device_id>/delete/",
+                self.admin_view(admin_views.delete_passkey_view),
+                name="account_passkey_delete",
+            ),
+            path(
                 "captcha/",
                 self.admin_view(captcha_view),
                 name="captcha",

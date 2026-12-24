@@ -8,10 +8,10 @@ Asynchronous Django + Django-Ninja + pgvector + Celery + HTMX/Native Navigation 
 
 ```bash
 # Setup: podman-compose up -d blog-postgres blog-redis
-uv run manage.py migrate                # Database migrations
-uv run manage.py test <test_label>      # Run affected tests (omit label for full suite)
-uv run ruff check --fix <paths>         # Lint affected Python files
-uv run ruff format <paths>              # Format affected Python files
+.venv/bin/python manage.py migrate # Database migrations
+.venv/bin/python manage.py test <test_label> # Run affected tests (omit label for full suite)
+.venv/bin/ruff check --fix <paths> # Lint affected Python files
+.venv/bin/ruff format <paths> # Format affected Python files
 ```
 
 ## Project Map
@@ -35,7 +35,3 @@ uv run ruff format <paths>              # Format affected Python files
 - **Minimize Comments**: Write self-documenting code. Avoid adding new comments unless the logic is extremely complex.
 - **Preserve Existing**: Do not modify or remove existing comments unless the underlying logic has changed and the comment is now incorrect.
 - **No Docstrings**: Avoid adding new docstrings for internal methods or straightforward API endpoints.
-
-## Troubleshooting
-
-- **Sandbox Environment Check**: If you cannot connect to the database, Redis, or other local services, first check if you are running in a restricted sandbox environment (e.g., a terminal sandbox that blocks network or host access) and request necessary permissions (e.g., `unsandboxed` command action) or run the commands accordingly.

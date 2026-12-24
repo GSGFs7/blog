@@ -57,6 +57,21 @@ class TestMarkdownPostProcess(SimpleTestCase):
             )
         self.assertEqual(self.md.strip_markdown(source), "前 结局 后")
 
+    def test_inline_larger_renders_in_all_paths(self):
+        source = "前 ++放大++ ++++**更大**++++ 后"
+        for html in (
+            self.md.render(source),
+            self.md.render_with_toc(source)[0],
+            self.md.render_with_frontmatter(source)[1],
+        ):
+            self.assertHTMLEqual(
+                html,
+                '<p>前 <span class="md-larger">放大</span> '
+                '<span class="md-larger"><span class="md-larger">'
+                "<strong>更大</strong></span></span> 后</p>",
+            )
+        self.assertEqual(self.md.strip_markdown(source), "前 放大 更大 后")
+
     def test_spoiler_is_collapsed_and_renders_markdown(self):
         html = self.md.render(":::spoiler\n**结局**\n\n- 第一项\n- 第二项\n:::")
 

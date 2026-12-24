@@ -1,21 +1,78 @@
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from django.contrib import admin
-from django.test import RequestFactory, TestCase
+from django.contrib import admin, messages
+from django.core.cache import cache
+from django.db import transaction
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from api.admin import (
+    AnonymousCommentFilter,
     ApiClientAdmin,
     ApiClientCredentialInline,
     ApiClientCredentialInlineForm,
+    CommentAdmin,
+    CommentBlockAdmin,
     PostAdmin,
 )
-from api.models import ApiClient, ApiClientCredential, Post
+from api.models import (
+    ApiClient,
+    ApiClientCredential,
+    Comment,
+    CommentBlock,
+    Guest,
+    Post,
+)
 
 
 class TestPostAdmin(TestCase):
+    def test_regenerate_embeddings_only_queues_selected_posts(self):
+        first, second, _ = [
+            Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
+        ]
+        selected = Post.objects.filter(pk__in=[first.pk, second.pk]).order_by("pk")
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().post("/admin/api/post/")
+        with (
+            patch("api.tasks.generate_post_chunks_embedding_task.delay") as delay,
+            patch.object(Post, "save") as save,
+            patch.object(model_admin, "message_user") as message_user,
+        ):
+            model_admin.regenerate_embeddings(request, selected)
+            self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+            message_user.assert_called_once_with(
+                request, "已提交 2 篇文章的向量生成任务"
+            )
+            delay.reset_mock()
+            message_user.reset_mock()
+            delay.side_effect = [ConnectionError(), None]
+            with self.assertLogs("api.admin", level="ERROR"):
+                model_admin.regenerate_embeddings(request, selected)
+            self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+            message_user.assert_called_once_with(
+                request,
+                "已提交 1 篇文章的向量生成任务，另有 1 篇提交失败",
+                messages.WARNING,
+            )
+            save.assert_not_called()
+
+    def test_make_published_repairs_missing_html(self):
+        post = Post.objects.create(title="Incomplete article", content="# Body")
+        original_time = post.content_update_at
+        selected = Post.objects.filter(pk=post.pk)
+        selected.update(content_html=None)
+        model_admin = PostAdmin(Post, admin.site)
+        with patch.object(model_admin, "message_user"):
+            model_admin.make_published(
+                RequestFactory().post("/admin/api/post/"), selected
+            )
+        post.refresh_from_db()
+        self.assertEqual(post.status, "published")
+        self.assertIn("Body", post.content_html)
+        self.assertEqual(post.content_update_at, original_time)
+
     def test_make_published_preserves_existing_publication_time(self):
         original_published_at = timezone.now() - timedelta(days=30)
         published_post = Post.objects.create(
@@ -178,3 +235,316 @@ class TestApiClientAdmin(TestCase):
         self.assertTrue(unchanged_formset.is_valid(), unchanged_formset.errors)
         client_admin.save_formset(request, None, unchanged_formset, change=True)
         self.assertEqual(client.credentials.count(), 2)
+
+
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "comment-admin-tests",
+        }
+    }
+)
+class TestCommentAdmin(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.post = Post.objects.create(
+            title="admin comment post",
+            content="content",
+            slug="admin-comment-post",
+            status="published",
+        )
+        self.guest = Guest.objects.create(
+            name="OAuth Author",
+            email="oauth@example.com",
+        )
+        self.model_admin = CommentAdmin(Comment, admin.site)
+        self.request = RequestFactory().post("/admin/api/comment/")
+
+    def test_moderation_action_permissions(self):
+        change = "api.change_comment"
+        add_block = "api.add_commentblock"
+        change_block = "api.change_commentblock"
+        moderation = {"approve_comments", "mark_as_spam", "mark_as_deleted"}
+        for permissions, expected in [
+            (set(), set()),
+            ({add_block, change_block}, set()),
+            ({change}, moderation),
+            ({change, add_block}, moderation),
+            ({change, change_block}, moderation),
+            (
+                {change, add_block, change_block},
+                moderation | {"mark_spam_and_block_ip"},
+            ),
+        ]:
+            with self.subTest(permissions=permissions):
+                granted = permissions | {"api.view_comment"}
+                self.request.user = SimpleNamespace(has_perm=granted.__contains__)
+                self.assertEqual(
+                    set(self.model_admin.get_actions(self.request)), expected
+                )
+
+    def test_display_and_anonymous_filter(self):
+        oauth_comment = Comment.objects.create(
+            post=self.post, guest=self.guest, content="oauth"
+        )
+        named_anon = Comment.objects.create(
+            post=self.post, guest=None, author_name="GuestName", content="anon1"
+        )
+        blank_anon = Comment.objects.create(
+            post=self.post, guest=None, author_name="", content="anon2"
+        )
+
+        self.assertEqual(self.model_admin.author_display(oauth_comment), "OAuth Author")
+        self.assertFalse(self.model_admin.is_anonymous_display(oauth_comment))
+        self.assertEqual(self.model_admin.author_display(named_anon), "GuestName")
+        self.assertTrue(self.model_admin.is_anonymous_display(named_anon))
+        self.assertEqual(self.model_admin.author_display(blank_anon), "(Anonymous)")
+        self.assertTrue(self.model_admin.is_anonymous_display(blank_anon))
+
+        anon_filter = AnonymousCommentFilter(
+            self.request, {"is_anonymous": ["yes"]}, Comment, self.model_admin
+        )
+        self.assertQuerySetEqual(
+            anon_filter.queryset(self.request, Comment.objects.all()),
+            [named_anon, blank_anon],
+            ordered=False,
+        )
+        oauth_filter = AnonymousCommentFilter(
+            self.request, {"is_anonymous": ["no"]}, Comment, self.model_admin
+        )
+        self.assertQuerySetEqual(
+            oauth_filter.queryset(self.request, Comment.objects.all()),
+            [oauth_comment],
+            ordered=False,
+        )
+
+    def test_approve_and_mark_spam_actions(self):
+        pending = Comment.objects.create(
+            post=self.post,
+            guest=None,
+            content="pending",
+            status=Comment.Status.PENDING,
+            moderation_reason="contains link",
+        )
+        published = Comment.objects.create(
+            post=self.post,
+            guest=self.guest,
+            content="published",
+            status=Comment.Status.PUBLISHED,
+        )
+
+        with patch.object(self.model_admin, "message_user"):
+            self.model_admin.approve_comments(
+                self.request, Comment.objects.filter(pk=pending.pk)
+            )
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Comment.Status.PUBLISHED)
+
+        with patch.object(self.model_admin, "message_user"):
+            self.model_admin.mark_as_spam(
+                self.request, Comment.objects.filter(pk__in=[pending.pk, published.pk])
+            )
+        pending.refresh_from_db()
+        published.refresh_from_db()
+        self.assertEqual(pending.status, Comment.Status.SPAM)
+        self.assertEqual(published.status, Comment.Status.SPAM)
+
+        with patch.object(self.model_admin, "message_user"):
+            self.model_admin.mark_as_deleted(
+                self.request, Comment.objects.filter(pk=published.pk)
+            )
+        published.refresh_from_db()
+        self.assertEqual(published.status, Comment.Status.DELETED)
+
+    def test_post_is_readonly_only_when_editing_existing_comment(self):
+        comment = Comment.objects.create(
+            post=self.post, guest=self.guest, content="existing"
+        )
+        self.assertNotIn("post", self.model_admin.get_readonly_fields(self.request))
+        self.assertIn(
+            "post", self.model_admin.get_readonly_fields(self.request, comment)
+        )
+
+    def test_mark_spam_and_block_ip_filters_idempotent_and_invalidates_on_commit(self):
+        oauth_with_hash = Comment.objects.create(
+            post=self.post,
+            guest=self.guest,
+            content="oauth",
+            ip_hash="oauth-hash",
+        )
+        anon_without_hash = Comment.objects.create(
+            post=self.post,
+            guest=None,
+            content="anon no hash",
+            ip_hash="",
+        )
+        anon_a1 = Comment.objects.create(
+            post=self.post,
+            guest=None,
+            content="anon a1",
+            status=Comment.Status.PENDING,
+            ip_hash="hash-a",
+        )
+        anon_a2 = Comment.objects.create(
+            post=self.post,
+            guest=None,
+            content="anon a2",
+            status=Comment.Status.PENDING,
+            ip_hash="hash-a",
+        )
+        expired_block = CommentBlock.objects.create(
+            ip_hash="hash-expired",
+            reason="old",
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        anon_expired = Comment.objects.create(
+            post=self.post,
+            guest=None,
+            content="anon expired",
+            status=Comment.Status.PENDING,
+            ip_hash="hash-expired",
+        )
+
+        key_a = CommentBlock.cache_key("hash-a")
+        key_expired = CommentBlock.cache_key("hash-expired")
+        key_oauth = CommentBlock.cache_key("oauth-hash")
+        cache.set(key_a, False, 60)
+        cache.set(key_expired, False, 60)
+        cache.set(key_oauth, False, 60)
+
+        queryset = Comment.objects.filter(
+            pk__in=[
+                oauth_with_hash.pk,
+                anon_without_hash.pk,
+                anon_a1.pk,
+                anon_a2.pk,
+                anon_expired.pk,
+            ]
+        ).order_by("-pk")
+
+        with patch.object(self.model_admin, "message_user") as message_user:
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                self.model_admin.mark_spam_and_block_ip(self.request, queryset)
+                self.assertIs(cache.get(key_a), False)
+                self.assertIs(cache.get(key_expired), False)
+
+        message_user.assert_called_once_with(
+            self.request, "Marked 5 comment(s) as spam and blocked 2 IP hash(es)."
+        )
+        for callback in callbacks:
+            callback()
+
+        self.assertIsNone(cache.get(key_a))
+        self.assertIsNone(cache.get(key_expired))
+        self.assertIs(cache.get(key_oauth), False)
+
+        self.assertEqual(
+            set(CommentBlock.objects.values_list("ip_hash", flat=True)),
+            {"hash-a", "hash-expired"},
+        )
+        expired_block.refresh_from_db()
+        self.assertIsNone(expired_block.expires_at)
+
+        for comment in Comment.objects.filter(
+            pk__in=[
+                oauth_with_hash.pk,
+                anon_without_hash.pk,
+                anon_a1.pk,
+                anon_a2.pk,
+                anon_expired.pk,
+            ]
+        ):
+            self.assertEqual(comment.status, Comment.Status.SPAM)
+
+        # Idempotent on repeated execution
+        cache.set(key_a, True, 60)
+        with patch.object(self.model_admin, "message_user"):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.model_admin.mark_spam_and_block_ip(self.request, queryset)
+        self.assertIsNone(cache.get(key_a))
+        self.assertEqual(CommentBlock.objects.filter(ip_hash="hash-a").count(), 1)
+
+    def test_mark_spam_and_block_does_not_invalidate_cache_on_rollback(self):
+        anon = Comment.objects.create(
+            post=self.post, guest=None, content="rollback", ip_hash="hash-rb"
+        )
+        key = CommentBlock.cache_key("hash-rb")
+        cache.set(key, False, 60)
+
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                with patch.object(self.model_admin, "message_user"):
+                    self.model_admin.mark_spam_and_block_ip(
+                        self.request, Comment.objects.filter(pk=anon.pk)
+                    )
+                raise RuntimeError("abort")
+
+        self.assertIs(cache.get(key), False)
+        self.assertFalse(CommentBlock.objects.filter(ip_hash="hash-rb").exists())
+
+
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "comment-block-admin-tests",
+        }
+    }
+)
+class TestCommentBlockAdmin(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.block_admin = CommentBlockAdmin(CommentBlock, admin.site)
+        self.request = RequestFactory().post("/admin/api/commentblock/")
+
+    def test_registered_and_active_display(self):
+        self.assertIn(CommentBlock, admin.site._registry)
+        permanent = CommentBlock(ip_hash="h1")
+        future = CommentBlock(
+            ip_hash="h2", expires_at=timezone.now() + timedelta(hours=1)
+        )
+        past = CommentBlock(
+            ip_hash="h3", expires_at=timezone.now() - timedelta(hours=1)
+        )
+        self.assertTrue(self.block_admin.is_active_display(permanent))
+        self.assertTrue(self.block_admin.is_active_display(future))
+        self.assertFalse(self.block_admin.is_active_display(past))
+
+    def test_save_delete_and_bulk_delete_invalidate_cache_on_commit(self):
+        block = CommentBlock(ip_hash="hash-1", reason="abuse")
+        key1 = CommentBlock.cache_key("hash-1")
+        key2 = CommentBlock.cache_key("hash-2")
+        cache.set(key1, False, 60)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.block_admin.save_model(self.request, block, form=None, change=False)
+        self.assertIsNone(cache.get(key1))
+
+        cache.set(key1, True, 60)
+        cache.set(key2, False, 60)
+        block.ip_hash = "hash-2"
+        with self.captureOnCommitCallbacks(execute=True):
+            self.block_admin.save_model(self.request, block, form=None, change=True)
+        self.assertIsNone(cache.get(key1))
+        self.assertIsNone(cache.get(key2))
+
+        cache.set(key2, True, 60)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.block_admin.delete_model(self.request, block)
+        self.assertIsNone(cache.get(key2))
+
+        block_a = CommentBlock.objects.create(ip_hash="hash-del-a", reason="a")
+        block_b = CommentBlock.objects.create(ip_hash="hash-del-b", reason="b")
+        key_a = CommentBlock.cache_key("hash-del-a")
+        key_b = CommentBlock.cache_key("hash-del-b")
+        cache.set(key_a, True, 60)
+        cache.set(key_b, True, 60)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.block_admin.delete_queryset(
+                self.request,
+                CommentBlock.objects.filter(pk__in=[block_a.pk, block_b.pk]),
+            )
+        self.assertIsNone(cache.get(key_a))
+        self.assertIsNone(cache.get(key_b))

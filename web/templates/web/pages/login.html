@@ -82,5 +82,9 @@
         {% endif %}
       </div>
     </form>
+
+    {% if passkeys_enabled %}
+      {% include "web/partials/auth/passkey_login.html" %}
+    {% endif %}
   </details>
 {% endblock %}

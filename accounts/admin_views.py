@@ -1,4 +1,5 @@
 import base64
+import json
 import time
 from io import BytesIO
 
@@ -8,39 +9,62 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_safe
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import (
+    require_GET,
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 from django_otp import login as otp_login
 from django_otp import verify_token
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
 from accounts.forms import OTPSetupForm, SensitiveActionForm
+from accounts.models import PasskeyDevice
 from accounts.services.login_flow import (
     RECOVERY_NEXT_SESSION_KEY,
     REPLACE_DEVICE_SESSION_KEY,
 )
+from accounts.services.passkey import PasskeyService, passkeys_enabled, require_passkeys
 from accounts.services.recovery_codes import (
     create_recovery_codes,
     recovery_code_count,
     store_recovery_codes,
     take_recovery_codes,
 )
+from accounts.services.webauthn import WebAuthnError
+from web.cache import private_page_response
 
 
 @require_safe
 def security_view(request: HttpRequest) -> HttpResponse:
+    current_device = getattr(request.user, "otp_device", None)
+    current_device_id = (
+        current_device.persistent_id if current_device is not None else None
+    )
+    totp_devices = TOTPDevice.objects.filter(
+        user=request.user,
+        confirmed=True,
+    ).order_by("pk")
+    recovery_count = recovery_code_count(request.user)
     return _admin_response(
         request,
         "admin/accounts/security.html",
         title="Account security",
-        totp_devices=TOTPDevice.objects.filter(
+        totp_devices=totp_devices,
+        passkeys_enabled=passkeys_enabled(),
+        can_verify=bool(totp_devices or recovery_count),
+        passkeys=PasskeyDevice.objects.filter(
             user=request.user,
             confirmed=True,
-        ).order_by("pk"),
-        recovery_count=recovery_code_count(request.user),
+        ).order_by("created_at", "pk"),
+        current_device_id=current_device_id,
+        recovery_count=recovery_count,
     )
 
 
@@ -160,6 +184,140 @@ def replace_authenticator_qr_view(request: HttpRequest) -> HttpResponse:
     output = BytesIO()
     image.save(output)
     return HttpResponse(output.getvalue(), content_type="image/svg+xml")
+
+
+@require_http_methods(["GET", "POST"])
+def add_passkey_view(request: HttpRequest) -> HttpResponse:
+    require_passkeys()
+    form = SensitiveActionForm(request.user, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        otp_login(request, form.verified_device)
+        PasskeyService(request).start_register_auth(request.user)
+        return redirect("admin:account_passkey_register")
+
+    return _sensitive_action_response(
+        request,
+        form,
+        title="Add passkey",
+        description=(
+            "Verify your identity before registering a new passkey for admin login."
+        ),
+        submit_label="Continue",
+    )
+
+
+@never_cache
+@require_GET
+def register_passkey_view(request: HttpRequest) -> HttpResponse:
+    require_passkeys()
+    if not PasskeyService(request).has_register_auth(request.user):
+        return redirect("admin:account_passkey_add")
+
+    return private_page_response(
+        _admin_response(
+            request,
+            "admin/accounts/add_passkey.html",
+            title="Register passkey",
+        )
+    )
+
+
+@never_cache
+@require_POST
+def register_passkey_options_view(request: HttpRequest) -> HttpResponse:
+    require_passkeys()
+    passkeys = PasskeyService(request)
+    if not passkeys.has_register_auth(request.user):
+        return private_page_response(
+            JsonResponse(
+                {"error": "Verification expired. Please re-enter your credentials."},
+                status=403,
+            )
+        )
+
+    options = passkeys.begin_registration(request.user)
+    return private_page_response(JsonResponse({"options": options}))
+
+
+@never_cache
+@require_POST
+def register_passkey_verify_view(request: HttpRequest) -> HttpResponse:
+    require_passkeys()
+    passkeys = PasskeyService(request)
+    if not passkeys.has_register_auth(request.user):
+        return private_page_response(
+            JsonResponse(
+                {"error": "Verification expired. Please re-enter your credentials."},
+                status=403,
+            )
+        )
+
+    try:
+        body = json.loads(request.body.decode("utf-8"))
+    except UnicodeDecodeError, json.JSONDecodeError:
+        return private_page_response(
+            JsonResponse({"error": "Invalid request payload."}, status=400)
+        )
+
+    if not isinstance(body, dict):
+        return private_page_response(
+            JsonResponse({"error": "Invalid request payload."}, status=400)
+        )
+
+    credential = body.get("credential")
+    name = body.get("name")
+    if not isinstance(name, str):
+        name = ""
+
+    try:
+        device = passkeys.complete_registration(request.user, credential, name)
+    except WebAuthnError as exc:
+        return private_page_response(JsonResponse({"error": str(exc)}, status=400))
+
+    messages.success(request, f'Passkey "{device.name}" has been added.')
+    return private_page_response(
+        JsonResponse({"redirect_url": reverse("admin:account_security")})
+    )
+
+
+@require_http_methods(["GET", "POST"])
+def delete_passkey_view(request: HttpRequest, device_id: int) -> HttpResponse:
+    device = PasskeyDevice.objects.filter(
+        pk=device_id,
+        user=request.user,
+        confirmed=True,
+    ).first()
+    if device is None:
+        messages.error(request, "Passkey not found.")
+        return redirect("admin:account_security")
+
+    current_device = getattr(request.user, "otp_device", None)
+    if (
+        current_device is not None
+        and current_device.persistent_id == device.persistent_id
+    ):
+        messages.error(
+            request,
+            "Cannot remove the passkey currently used for this session. "
+            "Sign in with another method first.",
+        )
+        return redirect("admin:account_security")
+
+    form = SensitiveActionForm(request.user, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        otp_login(request, form.verified_device)
+        device_name = device.name
+        device.delete()
+        messages.success(request, f'Passkey "{device_name}" has been removed.')
+        return redirect("admin:account_security")
+
+    return _sensitive_action_response(
+        request,
+        form,
+        title="Remove passkey",
+        description=f'Verify your identity before removing passkey "{device.name}".',
+        submit_label="Remove",
+    )
 
 
 def _start_replacement(request: HttpRequest) -> TOTPDevice:

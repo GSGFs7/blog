@@ -1,8 +1,30 @@
 import { getCsrfToken } from "@/core/http/csrf";
 
-import { solveCommentChallenge, type CommentChallenge } from "./pow";
+import { solveCommentChallenge, type CommentChallenge } from "./captcha/pow";
+import type { CommentListItem, CommentListResponse } from "./types";
 
 const BROWSER_COMMENT = "/api/comment/browser";
+
+export async function fetchComments(
+  postId: number,
+  signal: AbortSignal,
+): Promise<CommentListItem[]> {
+  try {
+    const response = await fetch(`/api/comment/post/${postId}/all`, { signal });
+    if (!response.ok) {
+      console.error("[Comment]: fetch error", response.status);
+      return [];
+    }
+
+    const data: CommentListResponse = await response.json();
+    return data.comments;
+  } catch (error) {
+    if (!signal.aborted) {
+      console.error("[Comment]: fetch error", error);
+    }
+    return [];
+  }
+}
 
 export function isValidPostId(postId: number) {
   return Number.isSafeInteger(postId) && postId > 0;
@@ -32,13 +54,20 @@ export async function submitComment(
   content: string,
   proof: CommentProof | undefined,
   signal: AbortSignal,
+  replyToId?: number,
 ) {
   const unknownOutcome = "Check if posted";
   const response = await fetch(`${BROWSER_COMMENT}/new`, {
     method: "POST",
     headers: commentHeaders(),
     signal,
-    body: JSON.stringify({ post_id: postId, content, token: proof?.token, nonce: proof?.nonce }),
+    body: JSON.stringify({
+      post_id: postId,
+      content,
+      reply_to_id: replyToId,
+      token: proof?.token,
+      nonce: proof?.nonce,
+    }),
   }).catch(() => {
     throw new Error(unknownOutcome);
   });

@@ -34,10 +34,12 @@ from accounts.services.login_flow import (
     get_preauth,
 )
 from accounts.services.otp import (
+    has_authenticator,
     has_totp_device,
     is_otp_verified,
     usable_devices,
 )
+from accounts.services.passkey import passkeys_enabled
 from accounts.services.recovery_codes import (
     create_recovery_codes,
     store_recovery_codes,
@@ -75,9 +77,16 @@ def verify_view(request: HttpRequest) -> HttpResponse:
     if not user.is_staff:
         return redirect("login")
 
-    devices = usable_devices(user)
-    if not devices:
-        return redirect("accounts:setup")
+    if not usable_devices(user):
+        if not has_authenticator(user):
+            return redirect("accounts:setup")
+        return private_page_response(
+            render(
+                request,
+                "accounts/verify_passkey.html",
+                {"admin_next": destination, "passkeys_enabled": passkeys_enabled()},
+            )
+        )
 
     # form validation
     form = OTPVerificationForm(user, request.POST or None)
@@ -208,11 +217,7 @@ def _resolve_setup_context(request: HttpRequest) -> SetupContext | None:
 
 
 def _setup_requires_verification(context: SetupContext) -> bool:
-    return (
-        context.login_backend is None
-        and bool(usable_devices(context.user))
-        and not is_otp_verified(context.user)
-    )
+    return not is_otp_verified(context.user) and has_authenticator(context.user)
 
 
 def _existing_setup_device(

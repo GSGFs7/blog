@@ -7,6 +7,7 @@ from django.utils.translation import gettext_lazy
 from pgvector.django import HnswIndex, VectorField
 
 from api.constants import POST_RESERVED_SLUGS
+from api.markdown import Markdown
 from api.utils import chinese_slugify, extract_metadata, normalize_slug
 
 from .base import BaseModel
@@ -98,10 +99,13 @@ class Post(BaseModel):
     # embedding = VectorField(dimensions=768, null=True, blank=True)
 
     # PG full-text search
-    pg_gin_search_vector = SearchVectorField(null=True, blank=True)
     tokenized_content = models.TextField(blank=True, null=True)
+    pg_gin_search_vector = models.GeneratedField(
+        expression=SearchVector("title", "tokenized_content", config="simple"),
+        output_field=SearchVectorField(),
+        db_persist=True,
+    )
 
-    # update in 'api/signals.py'
     content_update_at = models.DateTimeField(
         null=False, blank=True, help_text="文章正文最后更新时间"
     )
@@ -120,7 +124,7 @@ class Post(BaseModel):
     # rewrite save action
     # called after adminFrom (at `./admin.py`)
     @transaction.atomic  # keep atomic, all success or all failures
-    def save(self, *args, **kwargs):
+    def save(self, *args, update_fields=None, regenerate=False, **kwargs):
         post_metadata = extract_metadata(self.content)
 
         # === title ===
@@ -170,18 +174,19 @@ class Post(BaseModel):
         if self.status == "published" and self.published_at is None:
             self.published_at = timezone.now()
 
-        # === tokenize (PG FTS) ===
-        import jieba
-
-        self.tokenized_content = " ".join(jieba.lcut(self.content, cut_all=True))
-
-        # === vector ===
-        # Moved to Celery task (see api/tasks.py: generate_post_embedding)
-        # The embedding will be generated asynchronously after the post is saved
+        refresh_embeddings = False
+        if update_fields is not None:
+            update_fields = set(update_fields)
+        if update_fields is None or "content" in update_fields:
+            refresh_embeddings = self._prepare_content(regenerate)
+            if update_fields is not None:
+                update_fields.update(
+                    {"content_html", "toc", "content_update_at", "tokenized_content"}
+                )
 
         # save main object, all settings above will be saved
         # after that, continue to process operations that require primary keys
-        super().save(*args, **kwargs)
+        super().save(*args, update_fields=update_fields, **kwargs)
 
         # === tags ===
         # NOTE: This logic is already handled in PostAdminForm.clean()
@@ -195,15 +200,47 @@ class Post(BaseModel):
                 tags_to_set.append(tag_obj)
             self.tags.set(tags_to_set)
 
-        # === Full-text search ===
-        # generate PG full-text search vector
-        Post.objects.filter(pk=self.pk).update(
-            pg_gin_search_vector=SearchVector(
-                "title",
-                "tokenized_content",
-                config="simple",
+        if refresh_embeddings:
+            from api.tasks import generate_post_chunks_embedding_task
+
+            generate_post_chunks_embedding_task.delay_on_commit(self.pk)
+
+    def _prepare_content(self, regenerate: bool) -> bool:
+        previous = None
+        if self.pk is not None:
+            previous = (
+                Post.objects.select_for_update()
+                .only(
+                    "content",
+                    "content_update_at",
+                    "content_html",
+                    "toc",
+                    "tokenized_content",
+                )
+                .filter(pk=self.pk)
+                .first()
             )
+        changed = previous is None or previous.content != self.content
+        self.content_update_at = (
+            timezone.now() if changed else previous.content_update_at
         )
+        if (
+            changed
+            or regenerate
+            or previous.content_html is None
+            or previous.toc is None
+            or previous.tokenized_content is None
+        ):
+            import jieba
+
+            self.content_html, self.toc = Markdown().render_with_toc(self.content)
+            self.tokenized_content = " ".join(jieba.lcut(self.content, cut_all=True))
+        else:
+            self.content_html = previous.content_html
+            self.toc = previous.toc
+            self.tokenized_content = previous.tokenized_content
+
+        return changed or regenerate
 
 
 class PostChunk(BaseModel):
@@ -213,6 +250,11 @@ class PostChunk(BaseModel):
     chunk_index = models.IntegerField()  # The order of the block in the original text
 
     class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["post", "chunk_index"], name="unique_post_chunk_index"
+            )
+        ]
         indexes = [
             HnswIndex(
                 name="post_chunk_embedding_idx",

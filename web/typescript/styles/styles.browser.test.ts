@@ -182,3 +182,32 @@ test("zoom clone stays aligned with the image while scrolling during close", asy
   expect(cloneRect.width).toBeCloseTo(imageRect.width, 1);
   expect(cloneRect.height).toBeCloseTo(imageRect.height, 1);
 });
+
+test("md-larger scales nested text up to three levels and stops at islands", () => {
+  document.body.innerHTML = `
+    <article class="markdown-body">
+      <p id="base">
+        <span id="l1" class="md-larger">
+          <span id="l2" class="md-larger">
+            <span id="l3" class="md-larger">
+              <span id="l4" class="md-larger">text</span>
+            </span>
+          </span>
+        </span>
+      </p>
+      <div data-solid-island="Example">
+        <p id="island-base"><span id="island-l1" class="md-larger">text</span></p>
+      </div>
+    </article>
+  `;
+
+  const size = (selector: string) =>
+    parseFloat(getComputedStyle(document.querySelector(selector)!).fontSize);
+  const base = size("#base");
+
+  expect(size("#l1")).toBeCloseTo(base * 1.25, 2);
+  expect(size("#l2")).toBeCloseTo(base * 1.25 ** 2, 2);
+  expect(size("#l3")).toBeCloseTo(base * 1.25 ** 3, 2);
+  expect(size("#l4")).toBeCloseTo(base * 1.25 ** 3, 2);
+  expect(size("#island-l1")).toBeCloseTo(size("#island-base"), 2);
+});

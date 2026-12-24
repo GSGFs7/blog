@@ -1,0 +1,24 @@
+{% load icons %}
+<div
+  class="mt-6 border-t border-dashed border-border-subtle pt-4"
+  data-behavior="passkey-login"
+  data-options-url="{% url 'admin_passkey_options' %}"
+  data-verify-url="{% url 'admin_passkey_verify' %}"
+  data-admin-next="{{ admin_next }}"
+>
+  <div class="flex flex-wrap items-center justify-center divide-x divide-dashed divide-border-subtle">
+    <div class="px-2">
+      <button
+        type="button"
+        data-passkey-button
+        disabled
+        aria-label="Sign in with passkey"
+        title="Sign in with passkey"
+        class="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-sm bg-transparent text-gray-300 transition-colors hover:bg-white/6 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-50 aria-busy:motion-safe:animate-pulse"
+      >
+        {% icon "key-round" size=20 class="shrink-0" %}
+      </button>
+    </div>
+  </div>
+  <p class="mt-2 text-center text-sm text-red-300" data-passkey-error hidden role="alert"></p>
+</div>

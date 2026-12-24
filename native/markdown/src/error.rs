@@ -11,6 +11,8 @@ pub(crate) enum MarkdownError {
     UnsupportedFrontmatterValue,
     RewriteFailed,
     TextExtractionFailed,
+    CommentInputTooLarge,
+    CommentOutputTooLarge,
 }
 
 impl MarkdownError {
@@ -37,6 +39,12 @@ impl MarkdownError {
             MarkdownError::RewriteFailed => PyRuntimeError::new_err("markdown HTML rewrite failed"),
             MarkdownError::TextExtractionFailed => {
                 PyRuntimeError::new_err("markdown text extraction failed")
+            }
+            MarkdownError::CommentInputTooLarge => {
+                PyValueError::new_err("comment markdown exceeds maximum input size")
+            }
+            MarkdownError::CommentOutputTooLarge => {
+                PyValueError::new_err("comment rendered HTML exceeds maximum size")
             }
         }
     }

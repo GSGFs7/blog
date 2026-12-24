@@ -1,0 +1,61 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+  <style>
+    .errornote[hidden] {
+      display: none;
+    }
+  </style>
+{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    &rsaquo; <a href="{% url 'admin:account_security' %}">Account security</a>
+    &rsaquo; Register passkey
+  </div>
+{% endblock %}
+
+{% block content %}
+  <div
+    id="content-main"
+    data-admin-passkey-register
+    data-options-url="{% url 'admin:account_passkey_register_options' %}"
+    data-verify-url="{% url 'admin:account_passkey_register_verify' %}"
+  >
+    <p>Choose a name for this passkey, then follow your browser or device prompt to complete registration.</p>
+
+    <p class="errornote" data-passkey-error hidden role="alert"></p>
+
+    <form method="post" data-passkey-form novalidate>
+      {% csrf_token %}
+      <fieldset class="module aligned">
+        <div class="form-row">
+          <div>
+            <div class="flex-container">
+              <label for="id_passkey_name">Passkey name:</label>
+              <input
+                type="text"
+                id="id_passkey_name"
+                name="name"
+                maxlength="64"
+                placeholder="e.g. MacBook Touch ID or YubiKey"
+                autocomplete="off"
+                class="vTextField"
+              >
+            </div>
+            <div class="help">Optional label to help you recognize this device later.</div>
+          </div>
+        </div>
+      </fieldset>
+
+      <div class="submit-row">
+        <input type="submit" value="Register passkey" class="default" disabled data-passkey-submit>
+        <a class="closelink" href="{% url 'admin:account_security' %}">Cancel</a>
+      </div>
+    </form>
+  </div>
+{% endblock %}

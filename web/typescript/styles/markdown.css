@@ -744,6 +744,14 @@
     filter: none;
   }
 
+  .markdown-body .md-larger:not(:where([data-solid-island] *)) {
+    font-size: 1.25em;
+  }
+
+  .markdown-body .md-larger .md-larger .md-larger .md-larger:not(:where([data-solid-island] *)) {
+    font-size: 1em;
+  }
+
   /* Image zoom */
   .markdown-body img.is-zoomable:not(:where([data-solid-island] *)) {
     cursor: zoom-in;

@@ -1,7 +1,9 @@
+from collections.abc import Sequence
 from typing import Any
 
 from markdown_it_rs_py import MarkdownIt
 
+from .comment import CommentMarkdown
 from .images import _image_picture_source_prefixes, _resolve_images
 from .islands import music_placeholder
 
@@ -11,6 +13,14 @@ class Markdown:
 
     def strip_markdown(self, markdown: str) -> str:
         return self.md.strip_markdown(markdown)
+
+    def render_comment(
+        self,
+        markdown: str,
+        *,
+        site_origins: Sequence[str] | None = None,
+    ) -> str:
+        return CommentMarkdown.render(markdown, site_origins=site_origins)
 
     def render(self, markdown: str) -> str:
         """markdown -> HTML"""

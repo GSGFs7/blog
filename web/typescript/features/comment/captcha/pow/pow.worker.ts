@@ -1,6 +1,6 @@
 import wasmUrl from "virtual:comment-pow";
 
-import type { CommentChallenge } from "./pow";
+import type { CommentChallenge } from "./index";
 
 const BATCH_SIZE = 4096;
 const NONCE_SPACE = 2 ** 32;

@@ -1,4 +1,10 @@
-from .auth import admin_login, login, logout
+from .auth import (
+    admin_login,
+    admin_passkey_options,
+    admin_passkey_verify,
+    login,
+    logout,
+)
 from .pages import (
     about,
     blog,
@@ -23,6 +29,8 @@ from .pages import (
 __all__ = [
     "about",
     "admin_login",
+    "admin_passkey_options",
+    "admin_passkey_verify",
     "blog_latest",
     "blog_markdown",
     "blog_post_id",
