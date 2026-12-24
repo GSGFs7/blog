@@ -4,10 +4,10 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.http import HttpRequest
-from django.utils.html import escape
 from ninja import Router, Status
 
 from api.auth import ApiClientAuth
+from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import Captcha, Comment, OAuthIdentity, Post
 from api.rate_limit import ais_rate_limited, rate_limit
 from api.routers.auth import oauth_session
@@ -55,6 +55,8 @@ def _visible_comments_for_response():
         .only(
             "id",
             "content",
+            "content_html",
+            "render_version",
             "post_id",
             "root_id",
             "status",
@@ -298,13 +300,25 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     if error is not None:
         return error
 
+    try:
+        comment_html = await CommentMarkdown.arender(content)
+    except CommentTooComplexError:
+        return Status(400, {"message": "Comment content is too complex"})
+    except CommentRenderError:
+        logger.exception("Failed to render browser comment markdown")
+        return Status(503, {"message": "Comment renderer temporarily unavailable"})
+
+    if not comment_html:
+        return Status(400, {"message": "Invalid comment content"})
+
     comment = Comment(
-        content=escape(content),
+        content=content,
         post=post,
         guest_id=identity.guest_id,
         root_id=root_id,
         reply_to_id=reply_to_id,
     )
+    CommentMarkdown.apply(comment, comment_html)
 
     return await _create_comment(comment, 201)
 
@@ -376,7 +390,13 @@ async def get_all_comment_from_post(request, post_id: int):
 
 @router.post(
     "/new",
-    response={200: IdSchema, 404: MessageSchema, 500: MessageSchema},
+    response={
+        200: IdSchema,
+        400: MessageSchema,
+        404: MessageSchema,
+        500: MessageSchema,
+        503: MessageSchema,
+    },
     auth=ApiClientAuth("comment:create"),
 )
 async def new_comment(request, body: NewCommentSchema):
@@ -392,6 +412,20 @@ async def new_comment(request, body: NewCommentSchema):
         if error is not None:
             return error
 
+        if "\x00" in body.content:
+            return Status(400, {"message": "Invalid comment content"})
+
+        try:
+            comment_html = await CommentMarkdown.arender(body.content)
+        except CommentTooComplexError:
+            return Status(400, {"message": "Comment content is too complex"})
+        except CommentRenderError:
+            logger.exception("Failed to render API client comment markdown")
+            return Status(503, {"message": "Comment renderer temporarily unavailable"})
+
+        if not comment_html:
+            return Status(400, {"message": "Invalid comment content"})
+
         comment = Comment(
             content=body.content,
             post=post,
@@ -400,6 +434,7 @@ async def new_comment(request, body: NewCommentSchema):
             reply_to_id=reply_to_id,
             **(body.metadata.model_dump() if body.metadata else {}),
         )
+        CommentMarkdown.apply(comment, comment_html)
         return await _create_comment(comment, 200)
     except Post.DoesNotExist:
         return Status(404, {"message": "Post not found"})

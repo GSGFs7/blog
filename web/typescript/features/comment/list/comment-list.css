@@ -212,6 +212,16 @@
     margin-top: 0.5rem;
   }
 
+  .comment-list__content .heimu {
+    border-radius: var(--radius-control);
+    padding: 0.125rem;
+  }
+
+  .comment-list__content .heimu:not(:hover, :active, :focus-within) {
+    background: var(--color-surface-subtle);
+    filter: brightness(0);
+  }
+
   .comment-list__content a {
     color: var(--color-accent);
     text-decoration: underline;

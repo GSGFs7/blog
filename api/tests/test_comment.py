@@ -282,7 +282,8 @@ class TestComment(TestCase):
             detail = self.client.get(f"/api/comment/{nested_reply.pk}")
         self.assertEqual(detail.json(), items[nested_reply.pk])
         for query in (queries[-1], detail_queries[0]):
-            self.assertNotIn('"content_html"', query["sql"])
+            self.assertIn('"content_html"', query["sql"])
+            self.assertIn('"render_version"', query["sql"])
             self.assertEqual(query["sql"].count('"content"'), 1)
 
         self.assertIsNone(items[root.pk]["root_id"])

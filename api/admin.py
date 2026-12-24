@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
+from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import (
     Anime,
     ApiClient,
@@ -232,7 +233,36 @@ class AnonymousCommentFilter(admin.SimpleListFilter):
         return queryset
 
 
+class CommentAdminForm(forms.ModelForm):
+    class Meta:
+        model = Comment
+        fields = "__all__"
+
+    def clean(self):
+        cleaned_data = super().clean()
+        self._comment_html = None
+        should_render = self.instance.pk is None or "content" in self.changed_data
+        if should_render and "content" in cleaned_data:
+            content = cleaned_data["content"]
+            if "\x00" in content:
+                self.add_error("content", "Comment content cannot contain null bytes.")
+                return cleaned_data
+            try:
+                comment_html = CommentMarkdown.render(content)
+                if comment_html:
+                    self._comment_html = comment_html
+                else:
+                    self.add_error("content", "Comment must contain visible text.")
+            except CommentTooComplexError as exc:
+                self.add_error("content", f"Comment content is too complex: {exc}")
+            except CommentRenderError:
+                logger.exception("Failed to render comment markdown in admin")
+                self.add_error("content", "Comment renderer temporarily unavailable.")
+        return cleaned_data
+
+
 class CommentAdmin(admin.ModelAdmin):
+    form = CommentAdminForm
     fieldsets = [
         (
             None,
@@ -305,6 +335,23 @@ class CommentAdmin(admin.ModelAdmin):
         if obj is not None and "post" not in fields:
             fields.append("post")
         return fields
+
+    def save_model(self, request, obj, form, change):
+        comment_html = getattr(form, "_comment_html", None)
+        if comment_html is not None:
+            CommentMarkdown.apply(obj, comment_html)
+        elif form is None:
+            should_render = not change
+            if change and obj.pk is not None:
+                previous_content = (
+                    Comment.objects.filter(pk=obj.pk)
+                    .values_list("content", flat=True)
+                    .first()
+                )
+                should_render = previous_content != obj.content
+            if should_render:
+                CommentMarkdown.render_and_apply(obj)
+        super().save_model(request, obj, form, change)
 
     list_display = [
         "author_display",

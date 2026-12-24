@@ -7,6 +7,8 @@ from django.utils.crypto import salted_hmac
 from ninja.schema import Schema
 from pydantic import Field
 
+from api.markdown import CommentMarkdown
+
 from .base import PaginationSchema
 
 
@@ -22,6 +24,7 @@ def _published_reply_target(obj):
 class CommentSchema(Schema):
     id: int
     content: str
+    content_html: str
     post_id: int
     root_id: int | None
     reply_to_id: int | None
@@ -40,9 +43,11 @@ class CommentSchema(Schema):
 
     @staticmethod
     def resolve_content(obj) -> str:
-        if obj.status == obj.Status.DELETED:
-            return ""
-        return obj.content
+        return CommentMarkdown.resolve_html(obj)
+
+    @staticmethod
+    def resolve_content_html(obj) -> str:
+        return CommentMarkdown.resolve_html(obj)
 
     @staticmethod
     def resolve_reply_to_id(obj) -> int | None:

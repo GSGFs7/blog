@@ -102,13 +102,18 @@ class BrowserCommentTest(TestCase):
             "nonce": nonce,
         }
 
-    def test_browser_comment_is_saved_once_as_escaped_text(self):
+    def test_browser_comment_is_saved_once_with_raw_markdown_and_sanitized_html(self):
         _, data = self.issue_proof()
         response = self.post_json(SUBMIT_URL, data)
         self.assertEqual(response.status_code, 201)
         comment = Comment.objects.get(pk=response.json()["id"])
         self.assertEqual(comment.guest_id, self.guest.pk)
-        self.assertEqual(comment.content, "&lt;em&gt;hello &amp; goodbye&lt;/em&gt;")
+        self.assertEqual(comment.content, "<em>hello & goodbye</em>")
+        self.assertEqual(
+            comment.content_html,
+            "<p>&lt;em&gt;hello &amp; goodbye&lt;/em&gt;</p>\n",
+        )
+        self.assertGreaterEqual(comment.render_version, 1)
         self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
         self.assertEqual(Comment.objects.count(), 1)
         self.notify.assert_not_called()
