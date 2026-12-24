@@ -6,6 +6,7 @@ from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
+from django.template.defaultfilters import pluralize
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
@@ -166,20 +167,40 @@ class PostAdmin(admin.ModelAdmin):
     def get_queryset(self, request):
         return super().get_queryset(request).defer("content_html")
 
-    @admin.action(permissions=["change"], description="重新生成所选文章的所有生成内容")
+    @admin.action(
+        permissions=["change"],
+        description="Re-render Markdown for selected posts (HTML and TOC only)",
+    )
+    def rerender_markdown(self, request, queryset):
+        from api.tasks import rerender_post_markdown_task
+
+        self._queue_post_tasks(
+            request, queryset, rerender_post_markdown_task, "Markdown rendering"
+        )
+
+    @admin.action(
+        permissions=["change"],
+        description="Regenerate all derived content for selected posts",
+    )
     def regenerate_content(self, request, queryset):
         from api.tasks import regenerate_post_content_task
 
         self._queue_post_tasks(
-            request, queryset, regenerate_post_content_task, "内容重新生成"
+            request, queryset, regenerate_post_content_task, "content regeneration"
         )
 
-    @admin.action(permissions=["change"], description="仅重新生成所选文章的向量")
+    @admin.action(
+        permissions=["change"],
+        description="Regenerate only the embeddings for selected posts",
+    )
     def regenerate_embeddings(self, request, queryset):
         from api.tasks import generate_post_chunks_embedding_task
 
         self._queue_post_tasks(
-            request, queryset, generate_post_chunks_embedding_task, "向量生成"
+            request,
+            queryset,
+            generate_post_chunks_embedding_task,
+            "embedding generation",
         )
 
     def _queue_post_tasks(self, request, queryset, task, description):
@@ -188,20 +209,24 @@ class PostAdmin(admin.ModelAdmin):
             try:
                 task.delay(post_id)
             except Exception:
-                logger.exception("文章 %s 的%s任务提交失败", post_id, description)
+                logger.exception(
+                    "Failed to queue %s task for post %s", description, post_id
+                )
                 failed += 1
             else:
                 queued += 1
 
-        message = f"已提交 {queued} 篇文章的{description}任务"
+        message = f"Queued {description} for {queued} post{pluralize(queued)}."
         if failed:
             self.message_user(
-                request, f"{message}，另有 {failed} 篇提交失败", messages.WARNING
+                request,
+                f"{message} Failed to queue {failed} task{pluralize(failed)}.",
+                messages.WARNING,
             )
         else:
             self.message_user(request, message)
 
-    @admin.action(description="发布所选文章")
+    @admin.action(description="Publish selected posts")
     @transaction.atomic
     def make_published(self, request, queryset):
         drafts = queryset.exclude(status="published")
@@ -213,14 +238,22 @@ class PostAdmin(admin.ModelAdmin):
         for post in incomplete.select_for_update():
             post.save(update_fields=["content"])
         updated = drafts.update(status="published", published_at=timezone.now())
-        self.message_user(request, f"已成功发布 {updated} 篇文章")
+        self.message_user(request, f"Published {updated} post{pluralize(updated)}.")
 
-    @admin.action(description="取消发布所选文章（设为草稿）")
+    @admin.action(description="Move selected posts to drafts")
     def make_draft(self, request, queryset):
         updated = queryset.update(status="draft", published_at=None)
-        self.message_user(request, f"已成功将 {updated} 篇文章设为草稿")
+        self.message_user(
+            request, f"Moved {updated} post{pluralize(updated)} to drafts."
+        )
 
-    actions = [regenerate_content, regenerate_embeddings, make_published, make_draft]
+    actions = [
+        rerender_markdown,
+        regenerate_content,
+        regenerate_embeddings,
+        make_published,
+        make_draft,
+    ]
 
 
 class AnonymousCommentFilter(admin.SimpleListFilter):
@@ -722,9 +755,9 @@ class ApiClientAdmin(admin.ModelAdmin):
         active = queryset.filter(revoked_at__isnull=True)
         count = active.update(revoked_at=now)
         skipped = queryset.count() - count
-        msg = f"已撤销 {count} 个客户端。"
+        msg = f"Revoked {count} client{pluralize(count)}."
         if skipped:
-            msg += f" {skipped} 个已处于撤销状态，跳过。"
+            msg += f" Skipped {skipped} already revoked client{pluralize(skipped)}."
         self.message_user(request, msg, level=messages.SUCCESS)
 
 

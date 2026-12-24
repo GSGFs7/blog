@@ -30,6 +30,26 @@ from api.tasks import regenerate_post_content_task
 
 
 class TestPostAdmin(TestCase):
+    def test_rerender_markdown_queues_only_selected_post_ids(self):
+        first, second, _ = [
+            Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
+        ]
+        selected = Post.objects.filter(pk__in=[first.pk, second.pk]).order_by("pk")
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().post("/admin/api/post/")
+        with (
+            patch("api.tasks.rerender_post_markdown_task.delay") as delay,
+            patch.object(regenerate_post_content_task, "delay") as full,
+            patch.object(model_admin, "message_user") as message_user,
+            self.assertNumQueries(1),
+        ):
+            model_admin.rerender_markdown(request, selected)
+        self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+        full.assert_not_called()
+        message_user.assert_called_once_with(
+            request, "Queued Markdown rendering for 2 posts."
+        )
+
     def test_regenerate_content_continues_after_queue_failure(self):
         first, second, _ = [
             Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
@@ -51,7 +71,7 @@ class TestPostAdmin(TestCase):
         save.assert_not_called()
         message_user.assert_called_once_with(
             request,
-            "已提交 1 篇文章的内容重新生成任务，另有 1 篇提交失败",
+            "Queued content regeneration for 1 post. Failed to queue 1 task.",
             messages.WARNING,
         )
 
@@ -70,7 +90,7 @@ class TestPostAdmin(TestCase):
             model_admin.regenerate_embeddings(request, selected)
             self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
             message_user.assert_called_once_with(
-                request, "已提交 2 篇文章的向量生成任务"
+                request, "Queued embedding generation for 2 posts."
             )
             delay.reset_mock()
             message_user.reset_mock()
@@ -80,7 +100,7 @@ class TestPostAdmin(TestCase):
             self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
             message_user.assert_called_once_with(
                 request,
-                "已提交 1 篇文章的向量生成任务，另有 1 篇提交失败",
+                "Queued embedding generation for 1 post. Failed to queue 1 task.",
                 messages.WARNING,
             )
             save.assert_not_called()
@@ -132,7 +152,7 @@ class TestPostAdmin(TestCase):
         self.assertEqual(published_post.published_at, original_published_at)
         self.assertEqual(draft_post.status, "published")
         self.assertEqual(draft_post.published_at, new_published_at)
-        message_user.assert_called_once_with(request, "已成功发布 1 篇文章")
+        message_user.assert_called_once_with(request, "Published 1 post.")
 
     def test_change_view_excludes_and_defers_content_html(self):
         post = Post.objects.create(
@@ -188,7 +208,7 @@ class TestPostAdmin(TestCase):
             )
         delay.assert_called_once_with(post.pk)
         message_user.assert_called_once_with(
-            request, "已提交 1 篇文章的内容重新生成任务"
+            request, "Queued content regeneration for 1 post."
         )
         post.refresh_from_db()
         self.assertEqual(post.content_html, "<p>sentinel-rendered-html</p>")

@@ -10,7 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from api.markdown import Markdown
 from api.models import Post, PostChunk
 from api.tasks import generate_post_chunks_embedding_task as generate
-from api.tasks import regenerate_post_content_task
+from api.tasks import regenerate_post_content_task, rerender_post_markdown_task
 
 
 class PostPublicationTests(TestCase):
@@ -119,6 +119,28 @@ class PostPublicationTests(TestCase):
                 self.assertIn("Original", self.post.tokenized_content)
             self.assertEqual(callbacks, [])
 
+    def test_markdown_only_updates_html_and_toc_without_tokenization(self):
+        posts = Post.objects.filter(pk=self.post.pk)
+        posts.update(content_html="old", toc=[], tokenized_content="keep")
+        expected = posts.values().get()
+        expected["content_html"], expected["toc"] = Markdown().render_with_toc(
+            self.post.content
+        )
+        with (
+            patch("jieba.lcut") as tokenize,
+            patch.object(Post, "save") as save,
+            self.captureOnCommitCallbacks() as callbacks,
+            self.assertNumQueries(2) as queries,
+        ):
+            rerender_post_markdown_task(self.post.pk)
+        self.assertNotIn("FOR UPDATE", queries[0]["sql"])
+        self.assertNotIn("content_html", queries[0]["sql"])
+        self.assertNotIn("tokenized_content", queries[1]["sql"])
+        tokenize.assert_not_called()
+        save.assert_not_called()
+        self.assertEqual(callbacks, [])
+        self.assertEqual(posts.values().get(), expected)
+
     def test_regeneration_uses_latest_content_and_queues_embeddings_after_commit(self):
         self.post.content = "# Edited"
         self.post.save()
@@ -128,7 +150,8 @@ class PostPublicationTests(TestCase):
         )
         with patch.object(generate, "delay") as delay:
             with self.captureOnCommitCallbacks(execute=True):
-                regenerate_post_content_task(self.post.pk)
+                with self.assertNumQueries(2):
+                    regenerate_post_content_task(self.post.pk)
                 delay.assert_not_called()
             delay.assert_called_once_with(self.post.pk)
         self.post.refresh_from_db()
@@ -173,6 +196,35 @@ class PostPublicationTests(TestCase):
         self.post.refresh_from_db()
         self.assertEqual(self.post.content_html, "rebuilt")
         self.assertEqual(self.post.content_update_at, original_time)
+
+
+class PostRegenerationRaceTests(TransactionTestCase):
+    def test_concurrent_edit_wins_during_rendering(self):
+        for task in (regenerate_post_content_task, rerender_post_markdown_task):
+            with self.subTest(task=task.name), patch.object(generate, "delay") as delay:
+                post = Post.objects.create(title=task.__name__, content="# Original")
+                delay.reset_mock()
+
+                def edit_during_render(content):
+                    self.assertFalse(connection.in_atomic_block)
+                    Post.objects.filter(pk=post.pk).update(
+                        content="# New",
+                        content_html="new",
+                        toc=[],
+                        tokenized_content="new",
+                    )
+                    return "stale", [{"title": "old"}]
+
+                with patch.object(
+                    Markdown, "render_with_toc", side_effect=edit_during_render
+                ):
+                    task(post.pk)
+                post.refresh_from_db()
+                self.assertEqual(post.content, "# New")
+                self.assertEqual(post.content_html, "new")
+                self.assertEqual(post.toc, [])
+                self.assertEqual(post.tokenized_content, "new")
+                delay.assert_not_called()
 
 
 class PostEmbeddingTests(TransactionTestCase):

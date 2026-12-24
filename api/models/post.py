@@ -7,7 +7,6 @@ from django.utils.translation import gettext_lazy
 from pgvector.django import HnswIndex, VectorField
 
 from api.constants import POST_RESERVED_SLUGS
-from api.markdown import Markdown
 from api.utils import chinese_slugify, extract_metadata, normalize_slug
 
 from .base import BaseModel
@@ -207,15 +206,12 @@ class Post(BaseModel):
     def _prepare_content(self, regenerate: bool) -> bool:
         previous = None
         if self.pk is not None:
+            fields = ["content", "content_update_at"]
+            if not regenerate:
+                fields.extend(["content_html", "toc", "tokenized_content"])
             previous = (
                 Post.objects.select_for_update()
-                .only(
-                    "content",
-                    "content_update_at",
-                    "content_html",
-                    "toc",
-                    "tokenized_content",
-                )
+                .only(*fields)
                 .filter(pk=self.pk)
                 .first()
             )
@@ -230,10 +226,12 @@ class Post(BaseModel):
             or previous.toc is None
             or previous.tokenized_content is None
         ):
-            import jieba
+            from api.services.post_content import generate_post_fields
 
-            self.content_html, self.toc = Markdown().render_with_toc(self.content)
-            self.tokenized_content = " ".join(jieba.lcut(self.content, cut_all=True))
+            generated = generate_post_fields(self.content)
+            self.content_html = generated["content_html"]
+            self.toc = generated["toc"]
+            self.tokenized_content = generated["tokenized_content"]
         else:
             self.content_html = previous.content_html
             self.toc = previous.toc

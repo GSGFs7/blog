@@ -12,6 +12,7 @@ from .services.avatar import (
     AvatarService,
     AvatarValidationError,
 )
+from .services.post_content import regenerate_post_content
 from .text_chunking import chunk_text
 from .vndb import query_vn
 
@@ -76,15 +77,13 @@ def mail_admins_task(subject: str, message: str):
 
 @shared_task
 def regenerate_post_content_task(post_id: int):
-    with transaction.atomic():
-        post = (
-            Post.objects.select_for_update()
-            .defer("content_html")
-            .filter(pk=post_id)
-            .first()
-        )
-        if post is not None:
-            post.save(regenerate=True)
+    if regenerate_post_content(post_id):
+        generate_post_chunks_embedding_task.delay_on_commit(post_id)
+
+
+@shared_task
+def rerender_post_markdown_task(post_id: int):
+    regenerate_post_content(post_id, markdown_only=True)
 
 
 @shared_task
