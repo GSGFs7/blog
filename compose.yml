@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json
 #
-# this file used in local dev only
+# this file used in local dev only (similar to dev container)
 # use `podman-compose up -d "blog-redis" "blog-postgres" "blog-pgbouncer"` start dependent services quickly
 
 x-blog-app: &blog-app
@@ -10,6 +10,7 @@ x-blog-app: &blog-app
     - .:/app
     - django_venv:/opt/venv
     - uv_cache:/root/.cache/uv
+    - node_modules:/app/node_modules
   env_file:
     - .env
   environment: &blog-env
@@ -123,7 +124,11 @@ services:
       - "${VITE_PORT:-5173}:${VITE_PORT:-5173}"
     volumes:
       - .:/app
-    command: ["pnpm", "exec", "vite", "--host", "0.0.0.0"]
+      - node_modules:/app/node_modules
+    command:
+      - sh
+      - -c
+      - pnpm install --frozen-lockfile && exec pnpm exec vite --host 0.0.0.0
     networks:
       - blog-network
 
@@ -279,6 +284,7 @@ volumes:
   redis_date:
   django_venv:
   uv_cache:
+  node_modules:
 
 networks:
   blog-network:
