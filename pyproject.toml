@@ -51,6 +51,9 @@ crc64nvme-native = { path = "native/crc64nvme" }
 markdown-it-rs-py = { path = "native/markdown" }
 torch = { index = "pytorch" }
 
+[tool.uv.audit]
+ignore-until-fixed = ["GHSA-rr9w-vmjp-9cg9"]
+
 [[tool.uv.index]]
 name = 'pypi'
 url = "https://pypi.org/simple"
