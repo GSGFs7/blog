@@ -50,6 +50,7 @@ fn build_common() -> MarkdownIt {
     );
     crate::solid_island::add(&mut inner);
     crate::annotation::plugin().install(&mut inner);
+    crate::larger::plugin().install(&mut inner);
     crate::spoiler::inline_plugin().install(&mut inner);
     inner
 }

@@ -10,6 +10,7 @@ x-blog-app: &blog-app
     - .:/app
     - django_venv:/opt/venv
     - uv_cache:/root/.cache/uv
+    - cargo_cache:/root/.cargo
     - node_modules:/app/node_modules
   env_file:
     - .env
@@ -125,6 +126,9 @@ services:
     volumes:
       - .:/app
       - node_modules:/app/node_modules
+      - pnpm_home:/root/.local/share/pnpm
+      - pnpm_cache:/root/.cache/pnpm
+      - cargo_cache:/root/.cargo
     command:
       - sh
       - -c
@@ -284,7 +288,10 @@ volumes:
   redis_date:
   django_venv:
   uv_cache:
+  cargo_cache:
   node_modules:
+  pnpm_home:
+  pnpm_cache:
 
 networks:
   blog-network:

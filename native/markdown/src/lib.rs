@@ -7,6 +7,7 @@ mod error;
 mod frontmatter;
 mod image_optimizer;
 mod image_wrapper;
+mod larger;
 pub(crate) mod markdown_it_py;
 mod sanitizer;
 mod solid_island;
