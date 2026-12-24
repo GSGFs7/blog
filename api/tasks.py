@@ -75,6 +75,19 @@ def mail_admins_task(subject: str, message: str):
 
 
 @shared_task
+def regenerate_post_content_task(post_id: int):
+    with transaction.atomic():
+        post = (
+            Post.objects.select_for_update()
+            .defer("content_html")
+            .filter(pk=post_id)
+            .first()
+        )
+        if post is not None:
+            post.save(regenerate=True)
+
+
+@shared_task
 def generate_post_chunks_embedding_task(post_id: int):
     posts = Post.objects.filter(pk=post_id).values_list("content", flat=True)
     content = posts.first()

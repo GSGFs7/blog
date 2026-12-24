@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from api.markdown import Markdown
 from api.models import Post, PostChunk
 from api.tasks import generate_post_chunks_embedding_task as generate
+from api.tasks import regenerate_post_content_task
 
 
 class PostPublicationTests(TestCase):
@@ -117,6 +118,48 @@ class PostPublicationTests(TestCase):
                 )
                 self.assertIn("Original", self.post.tokenized_content)
             self.assertEqual(callbacks, [])
+
+    def test_regeneration_uses_latest_content_and_queues_embeddings_after_commit(self):
+        self.post.content = "# Edited"
+        self.post.save()
+        original_time = self.post.content_update_at
+        Post.objects.filter(pk=self.post.pk).update(
+            content_html="stale", toc=[], tokenized_content="stale"
+        )
+        with patch.object(generate, "delay") as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                regenerate_post_content_task(self.post.pk)
+                delay.assert_not_called()
+            delay.assert_called_once_with(self.post.pk)
+        self.post.refresh_from_db()
+        self.assertEqual(self.post.content_update_at, original_time)
+        self.assertEqual(
+            (self.post.content_html, self.post.toc),
+            Markdown().render_with_toc("# Edited"),
+        )
+        self.assertIn("Edited", self.post.tokenized_content)
+
+    def test_regeneration_failure_preserves_previous_content(self):
+        original = Post.objects.values().get(pk=self.post.pk)
+        with (
+            self.captureOnCommitCallbacks() as callbacks,
+            patch.object(Markdown, "render_with_toc", side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            regenerate_post_content_task(self.post.pk)
+        self.assertEqual(Post.objects.values().get(pk=self.post.pk), original)
+        self.assertEqual(callbacks, [])
+
+    def test_regeneration_skips_deleted_post(self):
+        post_id = self.post.pk
+        self.post.delete()
+        with (
+            patch.object(Post, "save") as save,
+            self.captureOnCommitCallbacks() as callbacks,
+        ):
+            regenerate_post_content_task(post_id)
+        save.assert_not_called()
+        self.assertEqual(callbacks, [])
 
     def test_explicit_regeneration_preserves_content_timestamp(self):
         original_time = self.post.content_update_at

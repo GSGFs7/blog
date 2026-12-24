@@ -26,9 +26,35 @@ from api.models import (
     Guest,
     Post,
 )
+from api.tasks import regenerate_post_content_task
 
 
 class TestPostAdmin(TestCase):
+    def test_regenerate_content_continues_after_queue_failure(self):
+        first, second, _ = [
+            Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
+        ]
+        selected = Post.objects.filter(pk__in=[first.pk, second.pk]).order_by("pk")
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().post("/admin/api/post/")
+        with (
+            patch(
+                "api.tasks.regenerate_post_content_task.delay",
+                side_effect=[ConnectionError(), None],
+            ) as delay,
+            patch.object(Post, "save") as save,
+            patch.object(model_admin, "message_user") as message_user,
+            self.assertLogs("api.admin", level="ERROR"),
+        ):
+            model_admin.regenerate_content(request, selected)
+        self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+        save.assert_not_called()
+        message_user.assert_called_once_with(
+            request,
+            "已提交 1 篇文章的内容重新生成任务，另有 1 篇提交失败",
+            messages.WARNING,
+        )
+
     def test_regenerate_embeddings_only_queues_selected_posts(self):
         first, second, _ = [
             Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
@@ -153,10 +179,20 @@ class TestPostAdmin(TestCase):
         self.assertEqual(post.title, "Long html post updated")
         self.assertEqual(post.content_html, "<p>sentinel-rendered-html</p>")
 
-        with patch.object(model_admin, "message_user"):
+        with (
+            patch.object(model_admin, "message_user") as message_user,
+            patch.object(regenerate_post_content_task, "delay") as delay,
+        ):
             model_admin.regenerate_content(
                 request, model_admin.get_queryset(request).filter(pk=post.pk)
             )
+        delay.assert_called_once_with(post.pk)
+        message_user.assert_called_once_with(
+            request, "已提交 1 篇文章的内容重新生成任务"
+        )
+        post.refresh_from_db()
+        self.assertEqual(post.content_html, "<p>sentinel-rendered-html</p>")
+        regenerate_post_content_task(post.pk)
         post.refresh_from_db()
         self.assertIn("Heading", post.content_html)
         self.assertNotIn("sentinel-rendered-html", post.content_html)

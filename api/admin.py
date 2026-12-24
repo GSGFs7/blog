@@ -166,27 +166,34 @@ class PostAdmin(admin.ModelAdmin):
     def get_queryset(self, request):
         return super().get_queryset(request).defer("content_html")
 
-    @admin.action(description="重新生成所选文章的所有生成内容")
+    @admin.action(permissions=["change"], description="重新生成所选文章的所有生成内容")
     def regenerate_content(self, request, queryset):
-        for post in queryset:
-            post.save(regenerate=True)
-        self.message_user(request, f"已重新生成 {queryset.count()} 篇文章的内容")
+        from api.tasks import regenerate_post_content_task
+
+        self._queue_post_tasks(
+            request, queryset, regenerate_post_content_task, "内容重新生成"
+        )
 
     @admin.action(permissions=["change"], description="仅重新生成所选文章的向量")
     def regenerate_embeddings(self, request, queryset):
         from api.tasks import generate_post_chunks_embedding_task
 
+        self._queue_post_tasks(
+            request, queryset, generate_post_chunks_embedding_task, "向量生成"
+        )
+
+    def _queue_post_tasks(self, request, queryset, task, description):
         queued = failed = 0
         for post_id in queryset.values_list("pk", flat=True).iterator():
             try:
-                generate_post_chunks_embedding_task.delay(post_id)
+                task.delay(post_id)
             except Exception:
-                logger.exception("文章 %s 的向量生成任务提交失败", post_id)
+                logger.exception("文章 %s 的%s任务提交失败", post_id, description)
                 failed += 1
             else:
                 queued += 1
 
-        message = f"已提交 {queued} 篇文章的向量生成任务"
+        message = f"已提交 {queued} 篇文章的{description}任务"
         if failed:
             self.message_user(
                 request, f"{message}，另有 {failed} 篇提交失败", messages.WARNING
