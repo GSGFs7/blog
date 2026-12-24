@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.models import RestrictedError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -252,6 +253,271 @@ class TestComment(TestCase):
         self.assertNotEqual(key1, key_other_guest)
         self.assertNotEqual(key1, key_other_post)
 
+    def test_replies_flatten_to_two_levels_and_hide_unpublished_roots_or_targets(self):
+        other_guest = Guest.objects.create(
+            name="reply-user", email="reply-user@example.com"
+        )
+        root = Comment.objects.create(content="root", post=self.post, guest=self.guest)
+        first_reply = Comment.objects.create(
+            content="first reply",
+            post=self.post,
+            guest=other_guest,
+            root=root,
+            reply_to=root,
+        )
+        nested_reply = Comment.objects.create(
+            content="reply to reply",
+            post=self.post,
+            guest=self.guest,
+            root=root,
+            reply_to=first_reply,
+        )
+
+        with self.assertNumQueries(2) as queries:
+            response = self.client.get(f"/api/comment/post/{self.post.pk}/all")
+        self.assertEqual(response.status_code, 200)
+        items = {item["id"]: item for item in response.json()["comments"]}
+
+        with self.assertNumQueries(1) as detail_queries:
+            detail = self.client.get(f"/api/comment/{nested_reply.pk}")
+        self.assertEqual(detail.json(), items[nested_reply.pk])
+        for query in (queries[-1], detail_queries[0]):
+            self.assertNotIn('"content_html"', query["sql"])
+            self.assertEqual(query["sql"].count('"content"'), 1)
+
+        self.assertIsNone(items[root.pk]["root_id"])
+        self.assertIsNone(items[root.pk]["reply_to_id"])
+        self.assertIsNone(items[root.pk]["reply_to_name"])
+
+        self.assertEqual(items[first_reply.pk]["root_id"], root.pk)
+        self.assertEqual(items[first_reply.pk]["reply_to_id"], root.pk)
+        self.assertEqual(items[first_reply.pk]["reply_to_name"], self.guest.name)
+
+        self.assertEqual(items[nested_reply.pk]["root_id"], root.pk)
+        self.assertEqual(items[nested_reply.pk]["reply_to_id"], first_reply.pk)
+        self.assertEqual(items[nested_reply.pk]["reply_to_name"], other_guest.name)
+
+        Comment.objects.filter(pk=first_reply.pk).update(status=Comment.Status.SPAM)
+        response = self.client.get(f"/api/comment/post/{self.post.pk}/all")
+        items = {item["id"]: item for item in response.json()["comments"]}
+        self.assertNotIn(first_reply.pk, items)
+        self.assertIn(nested_reply.pk, items)
+        self.assertIsNone(items[nested_reply.pk]["reply_to_id"])
+        self.assertIsNone(items[nested_reply.pk]["reply_to_name"])
+
+        Comment.objects.filter(pk=root.pk).update(status=Comment.Status.PENDING)
+        response = self.client.get(f"/api/comment/post/{self.post.pk}/all")
+        self.assertEqual(response.json()["comments"], [])
+        self.assertEqual(
+            self.client.get(f"/api/comment/{nested_reply.pk}").status_code, 404
+        )
+        self.assertEqual(
+            self.client.get(f"/api/comment/post/{self.post.pk}/ids").json()["ids"], []
+        )
+
+    def test_reply_to_unnamed_anonymous_sub_reply_preserves_target_id(self):
+        root = Comment.objects.create(content="root", post=self.post, guest=self.guest)
+        anon_reply = Comment.objects.create(
+            content="anon reply",
+            post=self.post,
+            guest=None,
+            author_name="",
+            root=root,
+            reply_to=root,
+        )
+        reply_to_anon = Comment.objects.create(
+            content="reply to anon",
+            post=self.post,
+            guest=self.guest,
+            root=root,
+            reply_to=anon_reply,
+        )
+
+        response = self.client.get(f"/api/comment/{reply_to_anon.pk}")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["root_id"], root.pk)
+        self.assertEqual(payload["reply_to_id"], anon_reply.pk)
+        self.assertIsNone(payload["reply_to_name"])
+
+    def test_root_delete_is_restricted_while_post_cascade_and_guest_set_null_work(self):
+        other_guest = Guest.objects.create(
+            name="reply-user", email="reply-user@example.com"
+        )
+        root = Comment.objects.create(content="root", post=self.post, guest=self.guest)
+        reply = Comment.objects.create(
+            content="reply",
+            post=self.post,
+            guest=other_guest,
+            root=root,
+            reply_to=root,
+        )
+
+        with self.assertRaises(RestrictedError):
+            root.delete()
+
+        self.guest.delete()
+        root.refresh_from_db()
+        reply.refresh_from_db()
+        self.assertIsNone(root.guest_id)
+        self.assertEqual(reply.root_id, root.pk)
+        self.assertEqual(reply.guest_id, other_guest.pk)
+
+        reply.delete()
+        root.delete()
+        self.assertFalse(Comment.objects.filter(pk__in=[root.pk, reply.pk]).exists())
+
+        another_post = Post.objects.create(
+            title="cascade post", content="body", slug="cascade-post"
+        )
+        post_root = Comment.objects.create(
+            content="post root", post=another_post, guest=other_guest
+        )
+        post_reply = Comment.objects.create(
+            content="post reply",
+            post=another_post,
+            guest=other_guest,
+            root=post_root,
+            reply_to=post_root,
+        )
+        another_post.delete()
+        self.assertFalse(
+            Comment.objects.filter(pk__in=[post_root.pk, post_reply.pk]).exists()
+        )
+
+    def test_deleted_root_renders_redacted_tombstone_only_while_replies_exist(self):
+        other_guest = Guest.objects.create(
+            name="reply-user", email="reply-user@example.com"
+        )
+        root = Comment.objects.create(
+            content="secret root body", post=self.post, guest=self.guest
+        )
+        first_reply = Comment.objects.create(
+            content="first reply",
+            post=self.post,
+            guest=other_guest,
+            root=root,
+            reply_to=root,
+        )
+        nested_reply = Comment.objects.create(
+            content="nested reply",
+            post=self.post,
+            guest=self.guest,
+            root=root,
+            reply_to=first_reply,
+        )
+
+        Comment.objects.filter(pk=root.pk).update(status=Comment.Status.DELETED)
+
+        with self.assertNumQueries(2):
+            response = self.client.get(f"/api/comment/post/{self.post.pk}/all")
+        self.assertEqual(response.status_code, 200)
+        items = {item["id"]: item for item in response.json()["comments"]}
+        self.assertEqual(set(items), {root.pk, first_reply.pk, nested_reply.pk})
+
+        tombstone = items[root.pk]
+        self.assertTrue(tombstone["is_deleted"])
+        self.assertEqual(tombstone["content"], "")
+        self.assertEqual(tombstone["guest_name"], "")
+        self.assertEqual(tombstone["avatar"], "")
+        self.assertIsNone(tombstone["author_key"])
+        self.assertTrue(tombstone["is_anonymous"])
+
+        self.assertFalse(items[first_reply.pk]["is_deleted"])
+        self.assertEqual(items[first_reply.pk]["root_id"], root.pk)
+        self.assertIsNone(items[first_reply.pk]["reply_to_id"])
+        self.assertIsNone(items[first_reply.pk]["reply_to_name"])
+
+        self.assertEqual(items[nested_reply.pk]["root_id"], root.pk)
+        self.assertEqual(items[nested_reply.pk]["reply_to_id"], first_reply.pk)
+        self.assertEqual(items[nested_reply.pk]["reply_to_name"], other_guest.name)
+
+        self.assertEqual(
+            self.client.get(f"/api/comment/post/{self.post.pk}/ids").json()["ids"],
+            [root.pk, first_reply.pk, nested_reply.pk],
+        )
+        detail = self.client.get(f"/api/comment/{root.pk}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertTrue(detail.json()["is_deleted"])
+        self.assertEqual(detail.json()["content"], "")
+
+        def auth_headers():
+            token = create_client_token(
+                self.api_client.client_id, self.credential.kid, self.credential.secret
+            )
+            return {"Authorization": f"Bearer {token}"}
+
+        reply_to_deleted_root = self.client.post(
+            "/api/comment/new",
+            data=json.dumps(
+                {
+                    "provider_key": "myself",
+                    "user_id": "114514",
+                    "content": "reply to tombstone",
+                    "post_id": self.post.pk,
+                    "reply_to_id": root.pk,
+                }
+            ),
+            headers=auth_headers(),
+            content_type="application/json",
+        )
+        self.assertEqual(reply_to_deleted_root.status_code, 200)
+        tombstone_reply = Comment.objects.get(pk=reply_to_deleted_root.json()["id"])
+        self.assertEqual(tombstone_reply.root_id, root.pk)
+        self.assertEqual(tombstone_reply.reply_to_id, root.pk)
+
+        reply_under_tombstone = self.client.post(
+            "/api/comment/new",
+            data=json.dumps(
+                {
+                    "provider_key": "myself",
+                    "user_id": "114514",
+                    "content": "reply to live reply",
+                    "post_id": self.post.pk,
+                    "reply_to_id": first_reply.pk,
+                }
+            ),
+            headers=auth_headers(),
+            content_type="application/json",
+        )
+        self.assertEqual(reply_under_tombstone.status_code, 200)
+        created_reply = Comment.objects.get(pk=reply_under_tombstone.json()["id"])
+        self.assertEqual(created_reply.root_id, root.pk)
+        self.assertEqual(created_reply.reply_to_id, first_reply.pk)
+
+        Comment.objects.filter(
+            pk__in=[
+                first_reply.pk,
+                nested_reply.pk,
+                tombstone_reply.pk,
+                created_reply.pk,
+            ]
+        ).update(status=Comment.Status.DELETED)
+
+        self.assertEqual(
+            self.client.get(f"/api/comment/post/{self.post.pk}/all").json()["comments"],
+            [],
+        )
+        self.assertEqual(
+            self.client.get(f"/api/comment/post/{self.post.pk}/ids").json()["ids"], []
+        )
+        self.assertEqual(self.client.get(f"/api/comment/{root.pk}").status_code, 404)
+        reply_to_hidden_deleted_root = self.client.post(
+            "/api/comment/new",
+            data=json.dumps(
+                {
+                    "provider_key": "myself",
+                    "user_id": "114514",
+                    "content": "cannot reply to hidden tombstone",
+                    "post_id": self.post.pk,
+                    "reply_to_id": root.pk,
+                }
+            ),
+            headers=auth_headers(),
+            content_type="application/json",
+        )
+        self.assertEqual(reply_to_hidden_deleted_root.status_code, 404)
+
 
 @override_settings(SECURE_SSL_REDIRECT=False)
 class CommentAnonymousMigrationTest(TransactionTestCase):
@@ -316,12 +582,20 @@ class CommentAnonymousMigrationTest(TransactionTestCase):
         self.assertEqual(migrated_captcha.anonymous_mode, "pow")
         self.assertFalse(migrated_captcha.anonymous_require_review)
 
+        with connection.schema_editor() as editor:
+            state = executor.loader.get_migration(
+                "api", "0063_comment_reply_to_comment_root_alter_comment_guest_and_more"
+            ).apply(state, editor)
+
         response = self.client.get(f"/api/comment/{old_comment.pk}")
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["content"], "legacy comment body")
         self.assertEqual(payload["guest_name"], "Legacy Guest")
         self.assertFalse(payload["is_anonymous"])
+        self.assertIsNone(payload["root_id"])
+        self.assertIsNone(payload["reply_to_id"])
+        self.assertIsNone(payload["reply_to_name"])
 
     def cleanup_schema(self):
         with connection.cursor() as cursor:

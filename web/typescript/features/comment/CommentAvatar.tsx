@@ -12,6 +12,7 @@ export function CommentAvatar(props: {
   avatar: string;
   guestName: string;
   variant: "horizontal" | "vertical";
+  size?: "md" | "sm";
   href?: string;
   ariaLabel?: string;
   loading?: boolean;
@@ -22,7 +23,11 @@ export function CommentAvatar(props: {
 
   return (
     <Identity
-      class={`comment-avatar comment-avatar--${props.variant}`}
+      class={[
+        "comment-avatar",
+        `comment-avatar--${props.variant}`,
+        { "comment-avatar--sm": props.size === "sm" },
+      ]}
       href={props.href}
       hx-boost={props.href ? "false" : undefined}
       aria-label={props.ariaLabel}
@@ -39,14 +44,18 @@ export function CommentAvatar(props: {
         <img
           alt={props.href || props.loading ? "" : `${props.guestName}'s avatar`}
           class="comment-avatar__image"
-          width={40}
-          height={40}
+          width={props.size === "sm" ? 32 : 40}
+          height={props.size === "sm" ? 32 : 40}
           src={src()}
           decoding="async"
           onError={(event) => setFailedSrc(event.currentTarget.getAttribute("src"))}
         />
       </Show>
-      <span class="comment-avatar__name" role={props.loading !== undefined ? "status" : undefined}>
+      <span
+        class="comment-avatar__name"
+        title={props.variant === "vertical" ? props.guestName : undefined}
+        role={props.loading !== undefined ? "status" : undefined}
+      >
         {props.guestName}
       </span>
     </Identity>

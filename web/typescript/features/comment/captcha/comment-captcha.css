@@ -1,98 +1,6 @@
-@import "../../styles/layers.css";
+@import "../../../styles/layers.css";
 
 @layer components {
-  .comment-input {
-    --comment-input-border: color-mix(in oklab, var(--color-gray-500) 50%, transparent);
-
-    border: 1px solid var(--comment-input-border);
-    border-radius: var(--radius-panel);
-    background: var(--color-surface);
-  }
-
-  .comment-input:has(.comment-input__editor:focus-visible) {
-    border-color: var(--color-fg-muted);
-    outline: 1px solid var(--color-fg-muted);
-  }
-
-  .comment-input__editor {
-    display: block;
-    width: 100%;
-    min-height: clamp(9rem, 28vw, 12rem);
-    resize: vertical;
-    border-start-start-radius: inherit;
-    border-start-end-radius: inherit;
-    background: transparent;
-    padding: 0.875rem 1rem;
-    font-size: 1rem;
-  }
-
-  @media (width >= 48rem) {
-    .comment-input__editor {
-      font-size: 1.125rem;
-    }
-  }
-
-  .comment-input__editor::placeholder {
-    color: var(--color-fg-muted);
-  }
-
-  .comment-input__editor:disabled {
-    cursor: not-allowed;
-  }
-
-  .comment-input__footer {
-    --comment-input-action-height: 2.25rem;
-
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-    align-items: center;
-    gap: 0.75rem;
-    border-top: 1px solid var(--color-border-subtle);
-    padding: 0.375rem 0.625rem;
-    font-family: var(--font-ui);
-    font-size: 0.875rem;
-  }
-
-  .comment-input__submit {
-    display: inline-flex;
-    flex: none;
-  }
-
-  .comment-input__submit:has(:disabled) {
-    cursor: not-allowed;
-  }
-
-  .comment-input__action {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 5.25rem;
-    min-block-size: var(--comment-input-action-height);
-    border: 1px solid transparent;
-    border-radius: var(--radius-card);
-    background: var(--color-blue-500);
-    padding-inline: 0.875rem;
-    color: var(--color-white);
-    font-weight: 600;
-    transition: background-color var(--duration-fast);
-    cursor: pointer;
-  }
-
-  .comment-input__action:not(:disabled):hover {
-    background: var(--color-blue-400);
-  }
-
-  .comment-input__action:disabled {
-    opacity: 0.6;
-    pointer-events: none;
-  }
-
-  .comment-input__actions {
-    display: flex;
-    align-items: center;
-    gap: clamp(0.375rem, 1.6vw, 0.75rem);
-  }
-
   .comment-input__captcha {
     display: flex;
     min-inline-size: 0;
@@ -206,22 +114,12 @@
     cursor: not-allowed;
   }
 
-  .comment-input__label,
-  .comment-input__error {
+  .comment-input__label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .comment-input__error {
-    color: var(--color-danger);
-  }
-
-  .comment-input__editor:focus-visible {
-    outline: none;
-  }
-
-  .comment-input__action:focus-visible,
   .comment-input__verification:has(.comment-input__checkbox:focus-visible) {
     outline: 2px solid var(--color-blue-400);
     outline-offset: 2px;

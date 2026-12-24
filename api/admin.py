@@ -206,6 +206,8 @@ class CommentAdmin(admin.ModelAdmin):
             {
                 "fields": [
                     "post",
+                    "root",
+                    "reply_to",
                     "guest",
                     "author_name",
                     "content",
@@ -255,6 +257,8 @@ class CommentAdmin(admin.ModelAdmin):
     ]
 
     readonly_fields = [
+        "root",
+        "reply_to",
         "created_at",
         "updated_at",
         "ip_hash",
@@ -262,6 +266,13 @@ class CommentAdmin(admin.ModelAdmin):
         "render_version",
     ]
     list_select_related = ["post", "guest"]
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None and "post" not in fields:
+            fields.append("post")
+        return fields
+
     list_display = [
         "author_display",
         "is_anonymous_display",
@@ -279,7 +290,12 @@ class CommentAdmin(admin.ModelAdmin):
         "moderation_reason",
         "ip_hash",
     ]
-    actions = ["approve_comments", "mark_as_spam", "mark_spam_and_block_ip"]
+    actions = [
+        "approve_comments",
+        "mark_as_spam",
+        "mark_as_deleted",
+        "mark_spam_and_block_ip",
+    ]
 
     @admin.display(description="Author")
     def author_display(self, obj: Comment) -> str:
@@ -304,6 +320,13 @@ class CommentAdmin(admin.ModelAdmin):
     def mark_as_spam(self, request, queryset):
         updated = queryset.update(status=Comment.Status.SPAM)
         self.message_user(request, f"Marked {updated} comment(s) as spam.")
+
+    @admin.action(
+        permissions=["change"], description="Mark selected comments as deleted"
+    )
+    def mark_as_deleted(self, request, queryset):
+        updated = queryset.update(status=Comment.Status.DELETED)
+        self.message_user(request, f"Marked {updated} comment(s) as deleted.")
 
     def has_block_ip_permission(self, request):
         block_admin = self.admin_site.get_model_admin(CommentBlock)

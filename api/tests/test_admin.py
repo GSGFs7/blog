@@ -220,7 +220,7 @@ class TestCommentAdmin(TestCase):
         change = "api.change_comment"
         add_block = "api.add_commentblock"
         change_block = "api.change_commentblock"
-        moderation = {"approve_comments", "mark_as_spam"}
+        moderation = {"approve_comments", "mark_as_spam", "mark_as_deleted"}
         for permissions, expected in [
             (set(), set()),
             ({add_block, change_block}, set()),
@@ -304,6 +304,22 @@ class TestCommentAdmin(TestCase):
         published.refresh_from_db()
         self.assertEqual(pending.status, Comment.Status.SPAM)
         self.assertEqual(published.status, Comment.Status.SPAM)
+
+        with patch.object(self.model_admin, "message_user"):
+            self.model_admin.mark_as_deleted(
+                self.request, Comment.objects.filter(pk=published.pk)
+            )
+        published.refresh_from_db()
+        self.assertEqual(published.status, Comment.Status.DELETED)
+
+    def test_post_is_readonly_only_when_editing_existing_comment(self):
+        comment = Comment.objects.create(
+            post=self.post, guest=self.guest, content="existing"
+        )
+        self.assertNotIn("post", self.model_admin.get_readonly_fields(self.request))
+        self.assertIn(
+            "post", self.model_admin.get_readonly_fields(self.request, comment)
+        )
 
     def test_mark_spam_and_block_ip_filters_idempotent_and_invalidates_on_commit(self):
         oauth_with_hash = Comment.objects.create(

@@ -14,17 +14,32 @@ class Comment(BaseModel):
         PUBLISHED = "published", "Published"
         PENDING = "pending", "Pending"
         SPAM = "spam", "Spam"
+        DELETED = "deleted", "Deleted"
 
     content = models.TextField(max_length=10000)
     content_html = models.TextField(blank=True, default="")
     render_version = models.PositiveSmallIntegerField(default=0)
 
     post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="comments")
+    root = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.RESTRICT,
+        related_name="replies",
+    )
+    reply_to = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="direct_replies",
+    )
     guest = models.ForeignKey(
         Guest,
         null=True,
         blank=True,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
         related_name="comments",
     )
     author_name = models.CharField(max_length=50, blank=True, default="")
@@ -49,6 +64,10 @@ class Comment(BaseModel):
             models.Index(
                 fields=["post", "status", "created_at"],
                 name="comment_post_status_created",
+            ),
+            models.Index(
+                fields=["post", "status", "root", "created_at"],
+                name="comment_post_status_root_at",
             ),
         ]
 

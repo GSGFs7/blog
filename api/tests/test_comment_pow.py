@@ -298,3 +298,129 @@ class BrowserCommentTest(TestCase):
             headers=headers,
         )
         self.assertEqual(response.status_code, 429)
+
+    def test_browser_comment_reply_flattens_and_validates_target(self):
+        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        other_post = Post.objects.create(
+            title="Other", content="Other", slug="other-pow-post", status="published"
+        )
+        other_post_comment = Comment.objects.create(
+            content="other post comment", post=other_post, guest=self.guest
+        )
+        hidden_comment = Comment.objects.create(
+            content="hidden",
+            post=self.post,
+            guest=self.guest,
+            status=Comment.Status.PENDING,
+        )
+        reply_under_hidden = Comment.objects.create(
+            content="reply under hidden root",
+            post=self.post,
+            guest=self.guest,
+            root=hidden_comment,
+            reply_to=hidden_comment,
+        )
+        root = Comment.objects.create(content="root", post=self.post, guest=self.guest)
+
+        for bad_target in (
+            other_post_comment.pk,
+            hidden_comment.pk,
+            reply_under_hidden.pk,
+            999999,
+        ):
+            with self.subTest(bad_target=bad_target):
+                response = self.post_json(
+                    SUBMIT_URL,
+                    {
+                        "post_id": self.post.pk,
+                        "content": "reply",
+                        "reply_to_id": bad_target,
+                    },
+                )
+                self.assertEqual(response.status_code, 404)
+
+        first = self.post_json(
+            SUBMIT_URL,
+            {
+                "post_id": self.post.pk,
+                "content": "reply to root",
+                "reply_to_id": root.pk,
+            },
+        )
+        self.assertEqual(first.status_code, 201)
+        first_comment = Comment.objects.get(pk=first.json()["id"])
+        self.assertEqual(first_comment.root_id, root.pk)
+        self.assertEqual(first_comment.reply_to_id, root.pk)
+
+        second = self.post_json(
+            SUBMIT_URL,
+            {
+                "post_id": self.post.pk,
+                "content": "reply to reply",
+                "reply_to_id": first_comment.pk,
+            },
+        )
+        self.assertEqual(second.status_code, 201)
+        second_comment = Comment.objects.get(pk=second.json()["id"])
+        self.assertEqual(second_comment.root_id, root.pk)
+        self.assertEqual(second_comment.reply_to_id, first_comment.pk)
+
+    def test_rechecks_reply_visibility_after_captcha(self):
+        root = Comment.objects.create(post=self.post, content="root")
+        reply = Comment.objects.create(
+            post=self.post, root=root, reply_to=root, content="reply"
+        )
+
+        async def hide_root(*args):
+            await Comment.objects.filter(pk=root.pk).aupdate(status=Comment.Status.SPAM)
+            return True
+
+        async def remove_reply(*args):
+            await Comment.objects.filter(pk=reply.pk).adelete()
+            return True
+
+        for change in (hide_root, remove_reply):
+            with self.subTest(change=change.__name__):
+                Comment.objects.filter(pk=root.pk).update(
+                    status=Comment.Status.PUBLISHED
+                )
+                _, data = self.issue_proof()
+                with patch.object(CommentPoW, "consume_challenge", side_effect=change):
+                    response = self.post_json(
+                        SUBMIT_URL, data | {"reply_to_id": reply.pk}
+                    )
+                self.assertEqual(response.status_code, 404)
+                self.assertFalse(Comment.objects.filter(reply_to_id=reply.pk).exists())
+
+    def test_deleted_root_losing_last_visible_reply_during_captcha(self):
+        root = Comment.objects.create(
+            post=self.post, content="root", status=Comment.Status.DELETED
+        )
+        reply = Comment.objects.create(
+            post=self.post, root=root, reply_to=root, content="reply"
+        )
+
+        async def hide_reply(*args):
+            await Comment.objects.filter(pk=reply.pk).aupdate(
+                status=Comment.Status.SPAM
+            )
+            return True
+
+        _, data = self.issue_proof()
+        with patch.object(CommentPoW, "consume_challenge", side_effect=hide_reply):
+            response = self.post_json(SUBMIT_URL, data | {"reply_to_id": root.pk})
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(root.replies.filter(status=Comment.Status.PUBLISHED).exists())
+
+    def test_invalid_reply_target_does_not_consume_pow_challenge(self):
+        root = Comment.objects.create(content="root", post=self.post, guest=self.guest)
+        _, data = self.issue_proof()
+
+        not_found = self.post_json(SUBMIT_URL, data | {"reply_to_id": 999999})
+        self.assertEqual(not_found.status_code, 404)
+
+        created = self.post_json(SUBMIT_URL, data | {"reply_to_id": root.pk})
+        self.assertEqual(created.status_code, 201)
+        reply = Comment.objects.get(pk=created.json()["id"])
+        self.assertEqual(reply.root_id, root.pk)
+        self.assertEqual(reply.reply_to_id, root.pk)
