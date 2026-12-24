@@ -48,7 +48,6 @@ class Post(BaseModel):
         max_length=100,
         unique=True,
         blank=True,
-        help_text="url 地址 (暂时没用)",
         db_index=True,
     )
     meta_description = models.CharField(

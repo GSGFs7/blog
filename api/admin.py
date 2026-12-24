@@ -121,7 +121,7 @@ class PostAdminForm(forms.ModelForm):
 
 class PostAdmin(admin.ModelAdmin):
     form = PostAdminForm
-    readonly_fields = ["updated_at", "content_update_at", "content_html", "toc"]
+    readonly_fields = ["updated_at", "content_update_at"]
     list_display = [
         "title",
         "status",
@@ -138,9 +138,7 @@ class PostAdmin(admin.ModelAdmin):
                 "fields": [
                     "title",
                     "content",
-                    "content_html",
                     "layout",
-                    "toc",
                     "tags",
                     "category",
                     "status",
@@ -164,6 +162,9 @@ class PostAdmin(admin.ModelAdmin):
             },
         ),
     ]
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).defer("content_html")
 
     @admin.action(description="重新生成所选文章的所有生成内容")
     def regenerate_content(self, request, queryset):

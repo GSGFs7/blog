@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from django.contrib import admin, messages
+from django.contrib.admin.utils import flatten_fieldsets
 from django.core.cache import cache
 from django.db import transaction
 from django.test import RequestFactory, TestCase, override_settings
@@ -106,6 +107,59 @@ class TestPostAdmin(TestCase):
         self.assertEqual(draft_post.status, "published")
         self.assertEqual(draft_post.published_at, new_published_at)
         message_user.assert_called_once_with(request, "已成功发布 1 篇文章")
+
+    def test_change_view_excludes_and_defers_content_html(self):
+        post = Post.objects.create(
+            title="Long html post",
+            content="# Heading",
+            slug="long-html-post",
+        )
+        Post.objects.filter(pk=post.pk).update(
+            content_html="<p>sentinel-rendered-html</p>"
+        )
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().get(f"/not-admin/api/post/{post.pk}/change/")
+        request.user = SimpleNamespace(
+            is_active=True, is_staff=True, is_superuser=True, has_perm=lambda _: True
+        )
+
+        self.assertNotIn("content_html", model_admin.get_readonly_fields(request, post))
+        self.assertNotIn(
+            "content_html",
+            flatten_fieldsets(model_admin.get_fieldsets(request, post)),
+        )
+        form_class = model_admin.get_form(request, post)
+        self.assertNotIn("content_html", form_class.base_fields)
+
+        deferred_post = model_admin.get_queryset(request).get(pk=post.pk)
+        self.assertIn("content_html", deferred_post.get_deferred_fields())
+
+        form = form_class(
+            data={
+                "title": "Long html post updated",
+                "content": "# Heading",
+                "layout": post.layout,
+                "status": post.status,
+                "slug": post.slug,
+                "view_count": post.view_count,
+                "order": post.order,
+            },
+            instance=deferred_post,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        updated = model_admin.save_form(request, form, change=True)
+        model_admin.save_model(request, updated, form, change=True)
+        post.refresh_from_db()
+        self.assertEqual(post.title, "Long html post updated")
+        self.assertEqual(post.content_html, "<p>sentinel-rendered-html</p>")
+
+        with patch.object(model_admin, "message_user"):
+            model_admin.regenerate_content(
+                request, model_admin.get_queryset(request).filter(pk=post.pk)
+            )
+        post.refresh_from_db()
+        self.assertIn("Heading", post.content_html)
+        self.assertNotIn("sentinel-rendered-html", post.content_html)
 
 
 class TestApiClientAdmin(TestCase):
