@@ -477,122 +477,46 @@ class CommentMarkdownTest(TestCase):
         self.assertEqual(api_fail.status_code, 503)
         self.assertEqual(Comment.objects.count(), before_count)
 
-    def test_admin_syncs_html_on_add_and_content_edit_only(self):
-        model_admin = CommentAdmin(Comment, admin.site)
-        request = RequestFactory().post("/admin/api/comment/add/")
-        request.user = SimpleNamespace(has_perm=lambda permission: True)
-        FormClass = model_admin.get_form(request)
-
-        # Add via Admin form
-        add_form = FormClass(
-            data={
-                "post": str(self.post.pk),
-                "guest": str(self.guest.pk),
-                "author_name": "",
-                "content": "**admin** & <tag>",
-                "status": Comment.Status.PENDING,
-                "moderation_reason": "",
-                "user_agent": "unknown",
-                "OS": "unknown",
-                "platform": "unknown",
-                "browser": "unknown",
-                "browser_version": "unknown",
-            }
-        )
-        empty_form = FormClass(data={**add_form.data, "content": "![](/image.png)"})
-        self.assertFalse(empty_form.is_valid())
-        self.assertIn("content", empty_form.errors)
-        self.assertTrue(add_form.is_valid(), add_form.errors)
-        obj = model_admin.save_form(request, add_form, change=False)
-        model_admin.save_model(request, obj, add_form, change=False)
-        obj.refresh_from_db()
-        self.assertEqual(obj.content, "**admin** & <tag>")
-        self.assertEqual(
-            obj.content_html,
-            "<p><strong>admin</strong> &amp; &lt;tag&gt;</p>\n",
-        )
-        self.assertEqual(obj.render_version, CommentMarkdown.VERSION)
-
-        # Edit ONLY status -> must NOT re-render or alter content_html
-        Comment.objects.filter(pk=obj.pk).update(
+    def test_admin_moderation_preserves_content_and_html_without_rerendering(self):
+        comment = Comment.objects.create(
+            post=self.post,
+            guest=self.guest,
+            content="**original** & <tag>",
             content_html="<p>sentinel</p>\n",
             render_version=CommentMarkdown.VERSION,
+            status=Comment.Status.PENDING,
         )
-        obj.refresh_from_db()
-        EditFormClass = model_admin.get_form(request, obj=obj)
-        status_only_form = EditFormClass(
+        model_admin = CommentAdmin(Comment, admin.site)
+        request = RequestFactory().post(f"/admin/api/comment/{comment.pk}/change/")
+        request.user = SimpleNamespace(
+            is_active=True,
+            is_staff=True,
+            is_superuser=True,
+            has_perm=lambda permission: True,
+        )
+
+        self.assertFalse(model_admin.has_add_permission(request))
+        EditFormClass = model_admin.get_form(request, obj=comment)
+        self.assertEqual(
+            set(EditFormClass.base_fields), {"status", "moderation_reason"}
+        )
+
+        moderation_form = EditFormClass(
             data={
-                "guest": str(self.guest.pk),
-                "author_name": "",
-                "content": obj.content,
                 "status": Comment.Status.PUBLISHED,
                 "moderation_reason": "approved",
-                "user_agent": "unknown",
-                "OS": "unknown",
-                "platform": "unknown",
-                "browser": "unknown",
-                "browser_version": "unknown",
+                "content": "*tampered*",
             },
-            instance=obj,
+            instance=comment,
         )
         with patch.object(CommentMarkdown, "render") as mock_render:
-            self.assertTrue(status_only_form.is_valid(), status_only_form.errors)
-            saved = model_admin.save_form(request, status_only_form, change=True)
-            model_admin.save_model(request, saved, status_only_form, change=True)
+            self.assertTrue(moderation_form.is_valid(), moderation_form.errors)
+            saved = model_admin.save_form(request, moderation_form, change=True)
+            model_admin.save_model(request, saved, moderation_form, change=True)
             mock_render.assert_not_called()
-        obj.refresh_from_db()
-        self.assertEqual(obj.status, Comment.Status.PUBLISHED)
-        self.assertEqual(obj.content_html, "<p>sentinel</p>\n")
 
-        # Edit content -> syncs content_html
-        content_edit_form = EditFormClass(
-            data={
-                "guest": str(self.guest.pk),
-                "author_name": "",
-                "content": "*edited* ~~old~~",
-                "status": Comment.Status.PUBLISHED,
-                "moderation_reason": "approved",
-                "user_agent": "unknown",
-                "OS": "unknown",
-                "platform": "unknown",
-                "browser": "unknown",
-                "browser_version": "unknown",
-            },
-            instance=obj,
-        )
-        self.assertTrue(content_edit_form.is_valid(), content_edit_form.errors)
-        saved = model_admin.save_form(request, content_edit_form, change=True)
-        model_admin.save_model(request, saved, content_edit_form, change=True)
-        obj.refresh_from_db()
-        self.assertEqual(obj.content, "*edited* ~~old~~")
-        self.assertEqual(
-            obj.content_html,
-            "<p><em>edited</em> <del>old</del></p>\n",
-        )
-
-        # Render failure in Admin form -> validation error, DB untouched
-        failing_form = EditFormClass(
-            data={
-                "guest": str(self.guest.pk),
-                "author_name": "",
-                "content": "new content that fails",
-                "status": Comment.Status.PUBLISHED,
-                "moderation_reason": "approved",
-                "user_agent": "unknown",
-                "OS": "unknown",
-                "platform": "unknown",
-                "browser": "unknown",
-                "browser_version": "unknown",
-            },
-            instance=obj,
-        )
-        with patch.object(
-            CommentMarkdown,
-            "render",
-            side_effect=CommentRenderError("down"),
-        ):
-            with self.assertLogs("api.admin", level="ERROR"):
-                self.assertFalse(failing_form.is_valid())
-        self.assertIn("content", failing_form.errors)
-        obj.refresh_from_db()
-        self.assertEqual(obj.content, "*edited* ~~old~~")
+        comment.refresh_from_db()
+        self.assertEqual(comment.status, Comment.Status.PUBLISHED)
+        self.assertEqual(comment.moderation_reason, "approved")
+        self.assertEqual(comment.content, "**original** & <tag>")
+        self.assertEqual(comment.content_html, "<p>sentinel</p>\n")

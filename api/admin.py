@@ -3,14 +3,13 @@ from typing import Any
 
 from django import forms
 from django.contrib import admin, messages
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.template.defaultfilters import pluralize
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
-from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import (
     Anime,
     ApiClient,
@@ -274,36 +273,7 @@ class AnonymousCommentFilter(admin.SimpleListFilter):
         return queryset
 
 
-class CommentAdminForm(forms.ModelForm):
-    class Meta:
-        model = Comment
-        fields = "__all__"
-
-    def clean(self):
-        cleaned_data = super().clean()
-        self._comment_html = None
-        should_render = self.instance.pk is None or "content" in self.changed_data
-        if should_render and "content" in cleaned_data:
-            content = cleaned_data["content"]
-            if "\x00" in content:
-                self.add_error("content", "Comment content cannot contain null bytes.")
-                return cleaned_data
-            try:
-                comment_html = CommentMarkdown.render(content)
-                if comment_html:
-                    self._comment_html = comment_html
-                else:
-                    self.add_error("content", "Comment must contain visible text.")
-            except CommentTooComplexError as exc:
-                self.add_error("content", f"Comment content is too complex: {exc}")
-            except CommentRenderError:
-                logger.exception("Failed to render comment markdown in admin")
-                self.add_error("content", "Comment renderer temporarily unavailable.")
-        return cleaned_data
-
-
 class CommentAdmin(admin.ModelAdmin):
-    form = CommentAdminForm
     fieldsets = [
         (
             None,
@@ -361,38 +331,41 @@ class CommentAdmin(admin.ModelAdmin):
     ]
 
     readonly_fields = [
+        "post",
         "root",
         "reply_to",
+        "guest",
+        "author_name",
+        "content",
+        "ip_hash",
+        "render_version",
+        "content_html",
+        "user_agent",
+        "OS",
+        "platform",
+        "browser",
+        "browser_version",
         "created_at",
         "updated_at",
-        "ip_hash",
-        "content_html",
-        "render_version",
     ]
     list_select_related = ["post", "guest"]
 
-    def get_readonly_fields(self, request, obj=None):
-        fields = list(super().get_readonly_fields(request, obj))
-        if obj is not None and "post" not in fields:
-            fields.append("post")
-        return fields
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
-        comment_html = getattr(form, "_comment_html", None)
-        if comment_html is not None:
-            CommentMarkdown.apply(obj, comment_html)
-        elif form is None:
-            should_render = not change
-            if change and obj.pk is not None:
-                previous_content = (
-                    Comment.objects.filter(pk=obj.pk)
-                    .values_list("content", flat=True)
-                    .first()
-                )
-                should_render = previous_content != obj.content
-            if should_render:
-                CommentMarkdown.render_and_apply(obj)
-        super().save_model(request, obj, form, change)
+        if not change:
+            raise PermissionDenied("Comments cannot be created from admin.")
+        obj.save(update_fields=["status", "moderation_reason", "updated_at"])
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("Comments cannot be permanently deleted from admin.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Comments cannot be permanently deleted from admin.")
 
     list_display = [
         "author_display",
@@ -598,11 +571,46 @@ class GuestAdmin(admin.ModelAdmin):
         ),
     ]
 
-    readonly_fields = ["avatar_source_url", "created_at", "updated_at", "last_visit"]
-    raw_id_fields = ["avatar"]
-    list_display = ["name", "created_at", "updated_at"]
-    list_filter = []
+    readonly_fields = [
+        "name",
+        "email",
+        "avatar",
+        "avatar_source_url",
+        "created_at",
+        "updated_at",
+        "last_visit",
+    ]
+    list_display = ["name", "is_admin", "created_at", "updated_at"]
+    list_filter = ["is_admin"]
     search_fields = ["name", "email"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return bool(
+            request.user.is_superuser and super().has_change_permission(request, obj)
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if not request.user.is_superuser and "is_admin" not in fields:
+            fields.append("is_admin")
+        return fields
+
+    def save_model(self, request, obj, form, change):
+        if not change or not request.user.is_superuser:
+            raise PermissionDenied("Only superusers can update guest admin status.")
+        obj.save(update_fields=["is_admin", "updated_at"])
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("Guests cannot be deleted from admin.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Guests cannot be deleted from admin.")
 
 
 class AnimeAdmin(admin.ModelAdmin):
@@ -826,14 +834,19 @@ class OAuthProviderAdmin(admin.ModelAdmin):
 class OAuthIdentityAdmin(admin.ModelAdmin):
     list_display = ["guest", "provider", "user_id", "created_at", "updated_at"]
     list_filter = ["provider"]
+    list_select_related = ["guest", "provider"]
     search_fields = ["guest__name", "provider__provider_key", "user_id"]
     readonly_fields = [
-        "created_at",
-        "updated_at",
+        "guest",
+        "provider",
+        "user_id",
         "masked_access_token",
         "masked_refresh_token",
+        "expires_at",
+        "extra_data",
+        "created_at",
+        "updated_at",
     ]
-    autocomplete_fields = ["guest", "provider"]
 
     fieldsets = [
         (None, {"fields": ["guest", "provider", "user_id"]}),
@@ -844,6 +857,24 @@ class OAuthIdentityAdmin(admin.ModelAdmin):
         ("Extra Data", {"fields": ["extra_data"]}),
         ("Timestamps", {"fields": ["created_at", "updated_at"]}),
     ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        raise PermissionDenied("OAuth identities are read-only in admin.")
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("OAuth identities are read-only in admin.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("OAuth identities are read-only in admin.")
 
     @admin.display(description="Access Token")
     def masked_access_token(self, obj):
