@@ -1,0 +1,16 @@
+[package]
+name = "jieba-rs-py"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "jieba_rs_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+jieba-rs = { version = "=0.12.1", features = ["tfidf"] }
+pyo3 = "0.30"
+regex = "1"
+
+[profile.release]
+strip = "symbols"

@@ -4,18 +4,69 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
+from jieba_rs_py import tokenize_document
 from pgvector.django import HnswIndex, VectorField
 
 from api.constants import POST_RESERVED_SLUGS
-from api.markdown import Markdown
 from api.utils import chinese_slugify, extract_metadata, normalize_slug
 
 from .base import BaseModel
 from .category import Category
 from .tag import Tag
 
+AUTO_FIELDS = {"keywords": "keywords", "meta_description": "description"}
+SEARCH_FIELDS = ("title", *AUTO_FIELDS)
+
+
+class PostQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        expressions = []
+        for name in SEARCH_FIELDS:
+            if name not in kwargs:
+                continue
+            if name in AUTO_FIELDS:
+                kwargs[f"auto_{name}"] = False
+            if isinstance(kwargs[name], str):
+                kwargs[f"tokenized_{name}"] = tokenize_document(kwargs[name])
+            elif f"tokenized_{name}" not in kwargs:
+                expressions.append(name)
+        if "title" not in kwargs and not expressions:
+            return super().update(**kwargs)
+
+        from api.tasks import generate_post_chunks_embedding_task
+
+        with transaction.atomic(using=self.db):
+            ids = list(self.select_for_update().values_list("pk", flat=True))
+            count = super().update(**kwargs)
+            if expressions:
+                posts = (
+                    Post.objects.using(self.db).filter(pk__in=ids).only(*expressions)
+                )
+                for post in posts:
+                    post._prepare_search_fields(set(expressions))
+                posts.bulk_update(posts, [f"tokenized_{name}" for name in expressions])
+            if "title" in kwargs:
+                for pk in ids:
+                    generate_post_chunks_embedding_task.delay_on_commit(pk)
+            return count
+
+    def bulk_create(self, objs, *args, **kwargs):
+        objs = list(objs)
+        for post in objs:
+            post._prepare_search_fields()
+        if kwargs.get("update_fields"):
+            fields = set(kwargs["update_fields"])
+            for name in fields.intersection(SEARCH_FIELDS):
+                fields.add(f"tokenized_{name}")
+                if name in AUTO_FIELDS:
+                    fields.add(f"auto_{name}")
+            kwargs["update_fields"] = fields
+        return super().bulk_create(objs, *args, **kwargs)
+
 
 class Post(BaseModel):
+    objects = PostQuerySet.as_manager()
+
     class LayoutTypes(models.TextChoices):
         article = "article", gettext_lazy("文章")
         poem = "poem", gettext_lazy("诗")
@@ -48,7 +99,6 @@ class Post(BaseModel):
         max_length=100,
         unique=True,
         blank=True,
-        help_text="url 地址 (暂时没用)",
         db_index=True,
     )
     meta_description = models.CharField(
@@ -59,6 +109,9 @@ class Post(BaseModel):
     keywords = models.CharField(
         max_length=200, blank=True, help_text="文章关键词，用逗号分隔"
     )
+
+    auto_keywords = models.BooleanField(default=False, editable=False)
+    auto_meta_description = models.BooleanField(default=False, editable=False)
 
     # 统计
     view_count = models.PositiveIntegerField(default=0, help_text="(暂时没用)")
@@ -99,9 +152,17 @@ class Post(BaseModel):
     # embedding = VectorField(dimensions=768, null=True, blank=True)
 
     # PG full-text search
+    tokenized_title = models.TextField(editable=False, default="")
+    tokenized_keywords = models.TextField(editable=False, default="")
+    tokenized_meta_description = models.TextField(editable=False, default="")
     tokenized_content = models.TextField(blank=True, null=True)
     pg_gin_search_vector = models.GeneratedField(
-        expression=SearchVector("title", "tokenized_content", config="simple"),
+        expression=(
+            SearchVector("tokenized_title", config="simple", weight="A")
+            + SearchVector("tokenized_keywords", config="simple", weight="B")
+            + SearchVector("tokenized_meta_description", config="simple", weight="C")
+            + SearchVector("tokenized_content", config="simple", weight="D")
+        ),
         output_field=SearchVectorField(),
         db_persist=True,
     )
@@ -143,14 +204,6 @@ class Post(BaseModel):
         if self.slug.isdigit():
             raise ValidationError(f"Slug '{self.slug}' cannot be purely numeric.")
 
-        # === description ===
-        if not self.meta_description:
-            self.meta_description = post_metadata.get("description")
-
-        # === keywords ===
-        if not self.keywords:
-            self.keywords = post_metadata.get("keywords")
-
         # === image ===
         if not self.cover_image:
             self.cover_image = post_metadata.get("cover_image")
@@ -174,15 +227,48 @@ class Post(BaseModel):
         if self.status == "published" and self.published_at is None:
             self.published_at = timezone.now()
 
-        refresh_embeddings = False
         if update_fields is not None:
             update_fields = set(update_fields)
-        if update_fields is None or "content" in update_fields:
-            refresh_embeddings = self._prepare_content(regenerate)
+        save_content = update_fields is None or "content" in update_fields
+        save_title = update_fields is None or "title" in update_fields
+        previous = None
+        if self.pk is not None and (save_content or save_title):
+            fields = ["title"]
+            if save_content:
+                fields.extend(
+                    [
+                        "content",
+                        "content_update_at",
+                        "keywords",
+                        "meta_description",
+                        "auto_keywords",
+                        "auto_meta_description",
+                    ]
+                )
+                if not regenerate:
+                    fields.extend(["content_html", "toc", "tokenized_content"])
+            previous = (
+                Post.objects.select_for_update()
+                .only(*fields)
+                .filter(pk=self.pk)
+                .first()
+            )
+
+        refresh_embeddings = (
+            save_title and previous is not None and previous.title != self.title
+        )
+        if save_content:
+            changed = self._prepare_content(previous, regenerate)
+            refresh_embeddings = refresh_embeddings or changed
             if update_fields is not None:
                 update_fields.update(
                     {"content_html", "toc", "content_update_at", "tokenized_content"}
                 )
+
+        self._prepare_metadata(
+            post_metadata, update_fields, previous if save_content else None
+        )
+        self._prepare_search_fields(update_fields)
 
         # save main object, all settings above will be saved
         # after that, continue to process operations that require primary keys
@@ -205,21 +291,33 @@ class Post(BaseModel):
 
             generate_post_chunks_embedding_task.delay_on_commit(self.pk)
 
-    def _prepare_content(self, regenerate: bool) -> bool:
-        previous = None
-        if self.pk is not None:
-            previous = (
-                Post.objects.select_for_update()
-                .only(
-                    "content",
-                    "content_update_at",
-                    "content_html",
-                    "toc",
-                    "tokenized_content",
+    def _prepare_search_fields(self, update_fields=None):
+        for name in SEARCH_FIELDS:
+            if update_fields is None or name in update_fields:
+                field = f"tokenized_{name}"
+                setattr(self, field, tokenize_document(getattr(self, name) or ""))
+                if update_fields is not None:
+                    update_fields.add(field)
+
+    def _prepare_metadata(self, metadata, update_fields, previous=None):
+        for name, key in AUTO_FIELDS.items():
+            flag = f"auto_{name}"
+            writing = update_fields is None or name in update_fields
+            automatic = previous is not None and getattr(previous, flag)
+            if not writing and not automatic:
+                continue
+            if writing:
+                value = getattr(self, name)
+                automatic = not value or (
+                    automatic and value == getattr(previous, name)
                 )
-                .filter(pk=self.pk)
-                .first()
-            )
+            if automatic:
+                setattr(self, name, metadata[key])
+            setattr(self, flag, automatic)
+            if update_fields is not None:
+                update_fields.update((name, flag))
+
+    def _prepare_content(self, previous, regenerate: bool) -> bool:
         changed = previous is None or previous.content != self.content
         self.content_update_at = (
             timezone.now() if changed else previous.content_update_at
@@ -231,10 +329,12 @@ class Post(BaseModel):
             or previous.toc is None
             or previous.tokenized_content is None
         ):
-            import jieba
+            from api.services.post_content import generate_post_fields
 
-            self.content_html, self.toc = Markdown().render_with_toc(self.content)
-            self.tokenized_content = " ".join(jieba.lcut(self.content, cut_all=True))
+            generated = generate_post_fields(self.content)
+            self.content_html = generated["content_html"]
+            self.toc = generated["toc"]
+            self.tokenized_content = generated["tokenized_content"]
         else:
             self.content_html = previous.content_html
             self.toc = previous.toc

@@ -211,3 +211,102 @@ test("md-larger scales nested text up to three levels and stops at islands", () 
   expect(size("#l4")).toBeCloseTo(base * 1.25 ** 3, 2);
   expect(size("#island-l1")).toBeCloseTo(size("#island-base"), 2);
 });
+
+test("Markdown images cap tall portrait images, protect long screenshots, and respect explicit sizes", async () => {
+  const makeSvg = (w: number, h: number) =>
+    "data:image/svg+xml," +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#3b82f6"/></svg>`,
+    );
+
+  document.body.innerHTML = `
+    <article class="markdown-body" style="width: 900px; --md-img-max-height: 400px; --md-img-min-capped-width: 220px;">
+      <span class="md-img-container" data-caption="Ratio portrait">
+        <picture>
+          <img id="ratio-portrait" src="${makeSvg(900, 1250)}" width="900" height="1250" style="--md-img-ratio:0.72" alt="Ratio portrait">
+        </picture>
+      </span>
+      <span class="md-img-container" data-caption="Legacy portrait">
+        <picture>
+          <img id="legacy-portrait" src="${makeSvg(900, 1250)}" width="900" height="1250" alt="Legacy portrait">
+        </picture>
+      </span>
+      <span class="md-img-container" data-caption="Landscape">
+        <picture>
+          <img id="landscape" src="${makeSvg(1600, 900)}" width="1600" height="900" style="--md-img-ratio:1.7778" alt="Landscape">
+        </picture>
+      </span>
+      <span class="md-img-container" data-caption="Long screenshot">
+        <picture>
+          <img id="long-shot" src="${makeSvg(800, 3200)}" width="800" height="3200" style="--md-img-ratio:0.25" alt="Long screenshot">
+        </picture>
+      </span>
+      <span class="md-img-container" data-caption="Explicit px">
+        <picture>
+          <img id="explicit-px" src="${makeSvg(900, 1250)}" width="900" height="1250" data-md-size="240px" style="width:240px" alt="Explicit px">
+        </picture>
+      </span>
+      <span class="md-img-container" data-caption="Explicit pct">
+        <picture>
+          <img id="explicit-pct" src="${makeSvg(900, 1250)}" width="900" height="1250" data-md-size="50%" style="width:50%" alt="Explicit pct">
+        </picture>
+      </span>
+      <span class="md-img-container" data-caption="Explicit full">
+        <picture>
+          <img id="explicit-full" src="${makeSvg(900, 1250)}" width="900" height="1250" data-md-size="full" alt="Explicit full">
+        </picture>
+      </span>
+    </article>
+  `;
+
+  const images = Array.from(document.querySelectorAll<HTMLImageElement>("article img"));
+  await Promise.all(
+    images.map((image) =>
+      image.complete
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            image.addEventListener("load", () => resolve(), { once: true });
+          }),
+    ),
+  );
+
+  const rectOf = (id: string) => document.querySelector(`#${id}`)!.getBoundingClientRect();
+
+  // Ratio-annotated portrait: height capped at 400px, width proportionally scaled to 288px
+  const ratioPortrait = rectOf("ratio-portrait");
+  expect(ratioPortrait.height).toBeCloseTo(400, 1);
+  expect(ratioPortrait.width).toBeCloseTo(288, 1);
+
+  // Legacy cached portrait without --md-img-ratio: also capped proportionally without distortion
+  const legacyPortrait = rectOf("legacy-portrait");
+  expect(legacyPortrait.height).toBeCloseTo(400, 1);
+  expect(legacyPortrait.width).toBeCloseTo(288, 1);
+
+  // Landscape (16:9): capped at 400px height -> ~711px width (or container width if narrower)
+  const landscape = rectOf("landscape");
+  expect(landscape.width / landscape.height).toBeCloseTo(16 / 9, 2);
+
+  // Ultra-tall screenshot (800x3200): protected by min-capped-width (220px) instead of shrinking to 100px
+  const longShot = rectOf("long-shot");
+  expect(longShot.width).toBeCloseTo(220, 1);
+  expect(longShot.height).toBeCloseTo(880, 1);
+
+  // Explicit pixel width (240px) preserves aspect ratio (333.3px height)
+  const explicitPx = rectOf("explicit-px");
+  expect(explicitPx.width).toBeCloseTo(240, 1);
+  expect(explicitPx.height).toBeCloseTo(333.33, 0);
+
+  // Explicit percentage width (50%) resolves against container width
+  const containerWidth = document
+    .querySelector("#explicit-pct")!
+    .closest(".md-img-container")!
+    .getBoundingClientRect().width;
+  const explicitPct = rectOf("explicit-pct");
+  expect(explicitPct.width).toBeCloseTo(containerWidth * 0.5, 1);
+  expect(explicitPct.height).toBeCloseTo((explicitPct.width * 1250) / 900, 1);
+
+  // Explicit |full opts out of max-height cap and fills container width
+  const explicitFull = rectOf("explicit-full");
+  expect(explicitFull.width).toBeCloseTo(containerWidth, 1);
+  expect(explicitFull.height).toBeGreaterThan(400);
+});

@@ -5,6 +5,7 @@ from functools import wraps
 from typing import Any, Dict, List, Optional, TypedDict
 
 from django.utils.text import Truncator
+from jieba_rs_py import extract_keywords
 from markdown_it_rs_py import MarkdownIt
 
 _MARKDOWN = MarkdownIt()
@@ -103,8 +104,6 @@ def extract_description(text: str, front_matter: Dict[str, Any]) -> str:
 
 
 def extract_metadata(text: str, num_keywords=5) -> MetadataResult:
-    from jieba import analyse as jieba_analyse
-
     """
     Extracts metadata from a given text,
     including keywords, tags, category, title, slug, cover image, and header image.
@@ -160,15 +159,10 @@ def extract_metadata(text: str, num_keywords=5) -> MetadataResult:
         keywords_list.extend(front_matter["keywords"])
     if "tags" in front_matter:
         keywords_list.extend(tags_list)
-    most_common = jieba_analyse.extract_tags(text, topK=num_keywords)
-    # Ensure most_common is a list of strings (extract the first element if tuples)
-    if most_common and isinstance(most_common[0], tuple):
-        most_common = [item[0] for item in most_common if item[0] not in keywords_list]
-    else:
-        most_common = [
-            str(item) for item in most_common if str(item) not in keywords_list
-        ]
-    keywords_list.extend(most_common)
+    if len(keywords_list) < num_keywords:
+        for keyword in extract_keywords(text, top_k=num_keywords):
+            if keyword not in keywords_list:
+                keywords_list.append(keyword)
 
     # === category ===
     category: str | None = None

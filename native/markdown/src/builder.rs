@@ -52,5 +52,6 @@ fn build_common() -> MarkdownIt {
     crate::annotation::plugin().install(&mut inner);
     crate::larger::plugin().install(&mut inner);
     crate::spoiler::inline_plugin().install(&mut inner);
+    crate::image_size::add(&mut inner);
     inner
 }

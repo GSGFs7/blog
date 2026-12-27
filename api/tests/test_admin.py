@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from django.contrib import admin, messages
+from django.contrib.admin.utils import flatten_fieldsets
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
@@ -15,6 +17,8 @@ from api.admin import (
     ApiClientCredentialInlineForm,
     CommentAdmin,
     CommentBlockAdmin,
+    GuestAdmin,
+    OAuthIdentityAdmin,
     PostAdmin,
 )
 from api.models import (
@@ -23,11 +27,59 @@ from api.models import (
     Comment,
     CommentBlock,
     Guest,
+    OAuthIdentity,
+    OAuthProvider,
     Post,
 )
+from api.tasks import regenerate_post_content_task
 
 
 class TestPostAdmin(TestCase):
+    def test_rerender_markdown_queues_only_selected_post_ids(self):
+        first, second, _ = [
+            Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
+        ]
+        selected = Post.objects.filter(pk__in=[first.pk, second.pk]).order_by("pk")
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().post("/admin/api/post/")
+        with (
+            patch("api.tasks.rerender_post_markdown_task.delay") as delay,
+            patch.object(regenerate_post_content_task, "delay") as full,
+            patch.object(model_admin, "message_user") as message_user,
+            self.assertNumQueries(1),
+        ):
+            model_admin.rerender_markdown(request, selected)
+        self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+        full.assert_not_called()
+        message_user.assert_called_once_with(
+            request, "Queued Markdown rendering for 2 posts."
+        )
+
+    def test_regenerate_content_continues_after_queue_failure(self):
+        first, second, _ = [
+            Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
+        ]
+        selected = Post.objects.filter(pk__in=[first.pk, second.pk]).order_by("pk")
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().post("/admin/api/post/")
+        with (
+            patch(
+                "api.tasks.regenerate_post_content_task.delay",
+                side_effect=[ConnectionError(), None],
+            ) as delay,
+            patch.object(Post, "save") as save,
+            patch.object(model_admin, "message_user") as message_user,
+            self.assertLogs("api.admin", level="ERROR"),
+        ):
+            model_admin.regenerate_content(request, selected)
+        self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
+        save.assert_not_called()
+        message_user.assert_called_once_with(
+            request,
+            "Queued content regeneration for 1 post. Failed to queue 1 task.",
+            messages.WARNING,
+        )
+
     def test_regenerate_embeddings_only_queues_selected_posts(self):
         first, second, _ = [
             Post.objects.create(title=f"Article {i}", content="Text") for i in range(3)
@@ -43,7 +95,7 @@ class TestPostAdmin(TestCase):
             model_admin.regenerate_embeddings(request, selected)
             self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
             message_user.assert_called_once_with(
-                request, "已提交 2 篇文章的向量生成任务"
+                request, "Queued embedding generation for 2 posts."
             )
             delay.reset_mock()
             message_user.reset_mock()
@@ -53,7 +105,7 @@ class TestPostAdmin(TestCase):
             self.assertEqual(delay.call_args_list, [call(first.pk), call(second.pk)])
             message_user.assert_called_once_with(
                 request,
-                "已提交 1 篇文章的向量生成任务，另有 1 篇提交失败",
+                "Queued embedding generation for 1 post. Failed to queue 1 task.",
                 messages.WARNING,
             )
             save.assert_not_called()
@@ -105,7 +157,70 @@ class TestPostAdmin(TestCase):
         self.assertEqual(published_post.published_at, original_published_at)
         self.assertEqual(draft_post.status, "published")
         self.assertEqual(draft_post.published_at, new_published_at)
-        message_user.assert_called_once_with(request, "已成功发布 1 篇文章")
+        message_user.assert_called_once_with(request, "Published 1 post.")
+
+    def test_change_view_excludes_and_defers_content_html(self):
+        post = Post.objects.create(
+            title="Long html post",
+            content="# Heading",
+            slug="long-html-post",
+        )
+        Post.objects.filter(pk=post.pk).update(
+            content_html="<p>sentinel-rendered-html</p>"
+        )
+        model_admin = PostAdmin(Post, admin.site)
+        request = RequestFactory().get(f"/not-admin/api/post/{post.pk}/change/")
+        request.user = SimpleNamespace(
+            is_active=True, is_staff=True, is_superuser=True, has_perm=lambda _: True
+        )
+
+        self.assertNotIn("content_html", model_admin.get_readonly_fields(request, post))
+        self.assertNotIn(
+            "content_html",
+            flatten_fieldsets(model_admin.get_fieldsets(request, post)),
+        )
+        form_class = model_admin.get_form(request, post)
+        self.assertNotIn("content_html", form_class.base_fields)
+
+        deferred_post = model_admin.get_queryset(request).get(pk=post.pk)
+        self.assertIn("content_html", deferred_post.get_deferred_fields())
+
+        form = form_class(
+            data={
+                "title": "Long html post updated",
+                "content": "# Heading",
+                "layout": post.layout,
+                "status": post.status,
+                "slug": post.slug,
+                "view_count": post.view_count,
+                "order": post.order,
+            },
+            instance=deferred_post,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        updated = model_admin.save_form(request, form, change=True)
+        model_admin.save_model(request, updated, form, change=True)
+        post.refresh_from_db()
+        self.assertEqual(post.title, "Long html post updated")
+        self.assertEqual(post.content_html, "<p>sentinel-rendered-html</p>")
+
+        with (
+            patch.object(model_admin, "message_user") as message_user,
+            patch.object(regenerate_post_content_task, "delay") as delay,
+        ):
+            model_admin.regenerate_content(
+                request, model_admin.get_queryset(request).filter(pk=post.pk)
+            )
+        delay.assert_called_once_with(post.pk)
+        message_user.assert_called_once_with(
+            request, "Queued content regeneration for 1 post."
+        )
+        post.refresh_from_db()
+        self.assertEqual(post.content_html, "<p>sentinel-rendered-html</p>")
+        regenerate_post_content_task(post.pk)
+        post.refresh_from_db()
+        self.assertIn("Heading", post.content_html)
+        self.assertNotIn("sentinel-rendered-html", post.content_html)
 
 
 class TestApiClientAdmin(TestCase):
@@ -263,23 +378,30 @@ class TestCommentAdmin(TestCase):
 
     def test_moderation_action_permissions(self):
         change = "api.change_comment"
+        delete = "api.delete_comment"
         add_block = "api.add_commentblock"
         change_block = "api.change_commentblock"
         moderation = {"approve_comments", "mark_as_spam", "mark_as_deleted"}
         for permissions, expected in [
             (set(), set()),
+            ({delete}, set()),
             ({add_block, change_block}, set()),
-            ({change}, moderation),
+            ({change, delete}, moderation),
             ({change, add_block}, moderation),
             ({change, change_block}, moderation),
             (
-                {change, add_block, change_block},
+                {change, delete, add_block, change_block},
                 moderation | {"mark_spam_and_block_ip"},
             ),
         ]:
             with self.subTest(permissions=permissions):
                 granted = permissions | {"api.view_comment"}
-                self.request.user = SimpleNamespace(has_perm=granted.__contains__)
+                self.request.user = SimpleNamespace(
+                    is_active=True,
+                    is_staff=True,
+                    is_superuser=False,
+                    has_perm=granted.__contains__,
+                )
                 self.assertEqual(
                     set(self.model_admin.get_actions(self.request)), expected
                 )
@@ -357,14 +479,86 @@ class TestCommentAdmin(TestCase):
         published.refresh_from_db()
         self.assertEqual(published.status, Comment.Status.DELETED)
 
-    def test_post_is_readonly_only_when_editing_existing_comment(self):
+    def test_comment_admin_is_moderation_only(self):
+        other_guest = Guest.objects.create(
+            name="Other Author",
+            email="other@example.com",
+        )
         comment = Comment.objects.create(
-            post=self.post, guest=self.guest, content="existing"
+            post=self.post,
+            guest=self.guest,
+            author_name="",
+            content="original content",
+            content_html="<p>original content</p>\n",
+            status=Comment.Status.PENDING,
         )
-        self.assertNotIn("post", self.model_admin.get_readonly_fields(self.request))
-        self.assertIn(
-            "post", self.model_admin.get_readonly_fields(self.request, comment)
+        superuser_request = RequestFactory().post(
+            f"/admin/api/comment/{comment.pk}/change/"
         )
+        superuser_request.user = SimpleNamespace(
+            is_active=True,
+            is_staff=True,
+            is_superuser=True,
+            has_perm=lambda _: True,
+        )
+
+        self.assertFalse(self.model_admin.has_add_permission(superuser_request))
+        self.assertFalse(
+            self.model_admin.has_delete_permission(superuser_request, comment)
+        )
+        self.assertNotIn(
+            "delete_selected", self.model_admin.get_actions(superuser_request)
+        )
+
+        form_class = self.model_admin.get_form(superuser_request, comment)
+        self.assertEqual(set(form_class.base_fields), {"status", "moderation_reason"})
+
+        readonly = set(self.model_admin.get_readonly_fields(superuser_request, comment))
+        all_fields = set(
+            flatten_fieldsets(
+                self.model_admin.get_fieldsets(superuser_request, comment)
+            )
+        )
+        self.assertEqual(all_fields - readonly, {"status", "moderation_reason"})
+
+        form = form_class(
+            data={
+                "status": Comment.Status.SPAM,
+                "moderation_reason": "spam link",
+                "content": "tampered content",
+                "guest": str(other_guest.pk),
+                "author_name": "Impersonator",
+            },
+            instance=comment,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        updated = self.model_admin.save_form(superuser_request, form, change=True)
+        updated.content = "tampered in memory"
+        updated.guest = other_guest
+        updated.author_name = "Impersonator"
+        self.model_admin.save_model(superuser_request, updated, form, change=True)
+
+        comment.refresh_from_db()
+        self.assertEqual(comment.status, Comment.Status.SPAM)
+        self.assertEqual(comment.moderation_reason, "spam link")
+        self.assertEqual(comment.content, "original content")
+        self.assertEqual(comment.content_html, "<p>original content</p>\n")
+        self.assertEqual(comment.guest_id, self.guest.pk)
+        self.assertEqual(comment.author_name, "")
+
+        with self.assertRaises(PermissionDenied):
+            self.model_admin.save_model(
+                superuser_request,
+                Comment(post=self.post, guest=self.guest, content="forged"),
+                None,
+                change=False,
+            )
+        with self.assertRaises(PermissionDenied):
+            self.model_admin.delete_model(superuser_request, comment)
+        with self.assertRaises(PermissionDenied):
+            self.model_admin.delete_queryset(
+                superuser_request, Comment.objects.filter(pk=comment.pk)
+            )
 
     def test_mark_spam_and_block_ip_filters_idempotent_and_invalidates_on_commit(self):
         oauth_with_hash = Comment.objects.create(
@@ -548,3 +742,146 @@ class TestCommentBlockAdmin(TestCase):
             )
         self.assertIsNone(cache.get(key_a))
         self.assertIsNone(cache.get(key_b))
+
+
+class TestGuestAdmin(TestCase):
+    def setUp(self):
+        self.guest = Guest.objects.create(
+            name="Visitor",
+            email="visitor@example.com",
+            avatar_source_url="https://example.com/avatar.png",
+            is_admin=False,
+        )
+        self.guest_admin = GuestAdmin(Guest, admin.site)
+
+    def _request(self, *, is_superuser: bool, perms: set[str] | None = None):
+        request = RequestFactory().post(f"/admin/api/guest/{self.guest.pk}/change/")
+        granted = perms or set()
+        request.user = SimpleNamespace(
+            is_active=True,
+            is_staff=True,
+            is_superuser=is_superuser,
+            has_perm=(lambda _: True) if is_superuser else granted.__contains__,
+        )
+        return request
+
+    def test_superuser_can_only_toggle_is_admin(self):
+        request = self._request(is_superuser=True)
+        self.assertFalse(self.guest_admin.has_add_permission(request))
+        self.assertTrue(self.guest_admin.has_change_permission(request, self.guest))
+        self.assertFalse(self.guest_admin.has_delete_permission(request, self.guest))
+        self.assertNotIn("delete_selected", self.guest_admin.get_actions(request))
+
+        form_class = self.guest_admin.get_form(request, self.guest)
+        self.assertEqual(set(form_class.base_fields), {"is_admin"})
+
+        all_fields = set(
+            flatten_fieldsets(self.guest_admin.get_fieldsets(request, self.guest))
+        )
+        readonly = set(self.guest_admin.get_readonly_fields(request, self.guest))
+        self.assertEqual(all_fields - readonly, {"is_admin"})
+
+        form = form_class(
+            data={
+                "is_admin": "on",
+                "name": "Spoofed",
+                "email": "spoofed@example.com",
+            },
+            instance=self.guest,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        updated = self.guest_admin.save_form(request, form, change=True)
+        updated.name = "Spoofed in memory"
+        updated.email = "spoofed@example.com"
+        self.guest_admin.save_model(request, updated, form, change=True)
+
+        self.guest.refresh_from_db()
+        self.assertTrue(self.guest.is_admin)
+        self.assertEqual(self.guest.name, "Visitor")
+        self.assertEqual(self.guest.email, "visitor@example.com")
+
+        with self.assertRaises(PermissionDenied):
+            self.guest_admin.save_model(
+                request,
+                Guest(name="Fake", email="fake@example.com"),
+                None,
+                change=False,
+            )
+        with self.assertRaises(PermissionDenied):
+            self.guest_admin.delete_model(request, self.guest)
+        with self.assertRaises(PermissionDenied):
+            self.guest_admin.delete_queryset(
+                request, Guest.objects.filter(pk=self.guest.pk)
+            )
+
+    def test_non_superuser_staff_cannot_modify_guest_even_with_change_perm(self):
+        request = self._request(
+            is_superuser=False,
+            perms={"api.view_guest", "api.change_guest", "api.delete_guest"},
+        )
+        self.assertFalse(self.guest_admin.has_add_permission(request))
+        self.assertFalse(self.guest_admin.has_change_permission(request, self.guest))
+        self.assertFalse(self.guest_admin.has_delete_permission(request, self.guest))
+        self.assertIn(
+            "is_admin", self.guest_admin.get_readonly_fields(request, self.guest)
+        )
+        with self.assertRaises(PermissionDenied):
+            self.guest_admin.save_model(request, self.guest, None, change=True)
+
+
+class TestOAuthIdentityAdmin(TestCase):
+    def setUp(self):
+        self.guest = Guest.objects.create(
+            name="OAuth User",
+            email="oauth-user@example.com",
+        )
+        self.provider = OAuthProvider.objects.create(
+            provider_key="github",
+            name="GitHub",
+            client_id="cid",
+            client_secret="csec",
+            authorization_url="https://example.com/auth",
+            token_url="https://example.com/token",
+            userinfo_url="https://example.com/user",
+        )
+        self.identity = OAuthIdentity.objects.create(
+            guest=self.guest,
+            provider=self.provider,
+            user_id="gh-42",
+        )
+        self.identity_admin = OAuthIdentityAdmin(OAuthIdentity, admin.site)
+
+    def test_oauth_identity_admin_is_strictly_read_only(self):
+        request = RequestFactory().post(
+            f"/admin/api/oauthidentity/{self.identity.pk}/change/"
+        )
+        request.user = SimpleNamespace(
+            is_active=True,
+            is_staff=True,
+            is_superuser=True,
+            has_perm=lambda _: True,
+        )
+
+        self.assertFalse(self.identity_admin.has_add_permission(request))
+        self.assertFalse(
+            self.identity_admin.has_change_permission(request, self.identity)
+        )
+        self.assertFalse(
+            self.identity_admin.has_delete_permission(request, self.identity)
+        )
+        self.assertNotIn("delete_selected", self.identity_admin.get_actions(request))
+
+        all_fields = set(
+            flatten_fieldsets(self.identity_admin.get_fieldsets(request, self.identity))
+        )
+        readonly = set(self.identity_admin.get_readonly_fields(request, self.identity))
+        self.assertEqual(all_fields - readonly, set())
+
+        with self.assertRaises(PermissionDenied):
+            self.identity_admin.save_model(request, self.identity, None, change=True)
+        with self.assertRaises(PermissionDenied):
+            self.identity_admin.delete_model(request, self.identity)
+        with self.assertRaises(PermissionDenied):
+            self.identity_admin.delete_queryset(
+                request, OAuthIdentity.objects.filter(pk=self.identity.pk)
+            )

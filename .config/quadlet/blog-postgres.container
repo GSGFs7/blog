@@ -7,7 +7,7 @@ After=network-online.target
 
 [Container]
 ContainerName=blog-postgres
-Image=pgvector/pgvector:pg18-trixie
+Image=docker.io/pgvector/pgvector:0.8.7-pg19-trixie
 EnvironmentFile=/path/to/your/env_file
 #PublishPort=5432:5432
 Volume=postgres_data:/var/lib/postgresql

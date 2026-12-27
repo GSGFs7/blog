@@ -3,13 +3,13 @@ from typing import Any
 
 from django import forms
 from django.contrib import admin, messages
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
+from django.template.defaultfilters import pluralize
 from django.utils import timezone
 
 from api.constants import POST_RESERVED_SLUGS
-from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import (
     Anime,
     ApiClient,
@@ -121,7 +121,7 @@ class PostAdminForm(forms.ModelForm):
 
 class PostAdmin(admin.ModelAdmin):
     form = PostAdminForm
-    readonly_fields = ["updated_at", "content_update_at", "content_html", "toc"]
+    readonly_fields = ["updated_at", "content_update_at"]
     list_display = [
         "title",
         "status",
@@ -138,9 +138,7 @@ class PostAdmin(admin.ModelAdmin):
                 "fields": [
                     "title",
                     "content",
-                    "content_html",
                     "layout",
-                    "toc",
                     "tags",
                     "category",
                     "status",
@@ -165,35 +163,69 @@ class PostAdmin(admin.ModelAdmin):
         ),
     ]
 
-    @admin.action(description="重新生成所选文章的所有生成内容")
-    def regenerate_content(self, request, queryset):
-        for post in queryset:
-            post.save(regenerate=True)
-        self.message_user(request, f"已重新生成 {queryset.count()} 篇文章的内容")
+    def get_queryset(self, request):
+        return super().get_queryset(request).defer("content_html")
 
-    @admin.action(permissions=["change"], description="仅重新生成所选文章的向量")
+    @admin.action(
+        permissions=["change"],
+        description="Re-render Markdown for selected posts (HTML and TOC only)",
+    )
+    def rerender_markdown(self, request, queryset):
+        from api.tasks import rerender_post_markdown_task
+
+        self._queue_post_tasks(
+            request, queryset, rerender_post_markdown_task, "Markdown rendering"
+        )
+
+    @admin.action(
+        permissions=["change"],
+        description="Regenerate all derived content for selected posts",
+    )
+    def regenerate_content(self, request, queryset):
+        from api.tasks import regenerate_post_content_task
+
+        self._queue_post_tasks(
+            request, queryset, regenerate_post_content_task, "content regeneration"
+        )
+
+    @admin.action(
+        permissions=["change"],
+        description="Regenerate only the embeddings for selected posts",
+    )
     def regenerate_embeddings(self, request, queryset):
         from api.tasks import generate_post_chunks_embedding_task
 
+        self._queue_post_tasks(
+            request,
+            queryset,
+            generate_post_chunks_embedding_task,
+            "embedding generation",
+        )
+
+    def _queue_post_tasks(self, request, queryset, task, description):
         queued = failed = 0
         for post_id in queryset.values_list("pk", flat=True).iterator():
             try:
-                generate_post_chunks_embedding_task.delay(post_id)
+                task.delay(post_id)
             except Exception:
-                logger.exception("文章 %s 的向量生成任务提交失败", post_id)
+                logger.exception(
+                    "Failed to queue %s task for post %s", description, post_id
+                )
                 failed += 1
             else:
                 queued += 1
 
-        message = f"已提交 {queued} 篇文章的向量生成任务"
+        message = f"Queued {description} for {queued} post{pluralize(queued)}."
         if failed:
             self.message_user(
-                request, f"{message}，另有 {failed} 篇提交失败", messages.WARNING
+                request,
+                f"{message} Failed to queue {failed} task{pluralize(failed)}.",
+                messages.WARNING,
             )
         else:
             self.message_user(request, message)
 
-    @admin.action(description="发布所选文章")
+    @admin.action(description="Publish selected posts")
     @transaction.atomic
     def make_published(self, request, queryset):
         drafts = queryset.exclude(status="published")
@@ -205,14 +237,22 @@ class PostAdmin(admin.ModelAdmin):
         for post in incomplete.select_for_update():
             post.save(update_fields=["content"])
         updated = drafts.update(status="published", published_at=timezone.now())
-        self.message_user(request, f"已成功发布 {updated} 篇文章")
+        self.message_user(request, f"Published {updated} post{pluralize(updated)}.")
 
-    @admin.action(description="取消发布所选文章（设为草稿）")
+    @admin.action(description="Move selected posts to drafts")
     def make_draft(self, request, queryset):
         updated = queryset.update(status="draft", published_at=None)
-        self.message_user(request, f"已成功将 {updated} 篇文章设为草稿")
+        self.message_user(
+            request, f"Moved {updated} post{pluralize(updated)} to drafts."
+        )
 
-    actions = [regenerate_content, regenerate_embeddings, make_published, make_draft]
+    actions = [
+        rerender_markdown,
+        regenerate_content,
+        regenerate_embeddings,
+        make_published,
+        make_draft,
+    ]
 
 
 class AnonymousCommentFilter(admin.SimpleListFilter):
@@ -233,36 +273,7 @@ class AnonymousCommentFilter(admin.SimpleListFilter):
         return queryset
 
 
-class CommentAdminForm(forms.ModelForm):
-    class Meta:
-        model = Comment
-        fields = "__all__"
-
-    def clean(self):
-        cleaned_data = super().clean()
-        self._comment_html = None
-        should_render = self.instance.pk is None or "content" in self.changed_data
-        if should_render and "content" in cleaned_data:
-            content = cleaned_data["content"]
-            if "\x00" in content:
-                self.add_error("content", "Comment content cannot contain null bytes.")
-                return cleaned_data
-            try:
-                comment_html = CommentMarkdown.render(content)
-                if comment_html:
-                    self._comment_html = comment_html
-                else:
-                    self.add_error("content", "Comment must contain visible text.")
-            except CommentTooComplexError as exc:
-                self.add_error("content", f"Comment content is too complex: {exc}")
-            except CommentRenderError:
-                logger.exception("Failed to render comment markdown in admin")
-                self.add_error("content", "Comment renderer temporarily unavailable.")
-        return cleaned_data
-
-
 class CommentAdmin(admin.ModelAdmin):
-    form = CommentAdminForm
     fieldsets = [
         (
             None,
@@ -320,38 +331,41 @@ class CommentAdmin(admin.ModelAdmin):
     ]
 
     readonly_fields = [
+        "post",
         "root",
         "reply_to",
+        "guest",
+        "author_name",
+        "content",
+        "ip_hash",
+        "render_version",
+        "content_html",
+        "user_agent",
+        "OS",
+        "platform",
+        "browser",
+        "browser_version",
         "created_at",
         "updated_at",
-        "ip_hash",
-        "content_html",
-        "render_version",
     ]
     list_select_related = ["post", "guest"]
 
-    def get_readonly_fields(self, request, obj=None):
-        fields = list(super().get_readonly_fields(request, obj))
-        if obj is not None and "post" not in fields:
-            fields.append("post")
-        return fields
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
-        comment_html = getattr(form, "_comment_html", None)
-        if comment_html is not None:
-            CommentMarkdown.apply(obj, comment_html)
-        elif form is None:
-            should_render = not change
-            if change and obj.pk is not None:
-                previous_content = (
-                    Comment.objects.filter(pk=obj.pk)
-                    .values_list("content", flat=True)
-                    .first()
-                )
-                should_render = previous_content != obj.content
-            if should_render:
-                CommentMarkdown.render_and_apply(obj)
-        super().save_model(request, obj, form, change)
+        if not change:
+            raise PermissionDenied("Comments cannot be created from admin.")
+        obj.save(update_fields=["status", "moderation_reason", "updated_at"])
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("Comments cannot be permanently deleted from admin.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Comments cannot be permanently deleted from admin.")
 
     list_display = [
         "author_display",
@@ -557,11 +571,46 @@ class GuestAdmin(admin.ModelAdmin):
         ),
     ]
 
-    readonly_fields = ["avatar_source_url", "created_at", "updated_at", "last_visit"]
-    raw_id_fields = ["avatar"]
-    list_display = ["name", "created_at", "updated_at"]
-    list_filter = []
+    readonly_fields = [
+        "name",
+        "email",
+        "avatar",
+        "avatar_source_url",
+        "created_at",
+        "updated_at",
+        "last_visit",
+    ]
+    list_display = ["name", "is_admin", "created_at", "updated_at"]
+    list_filter = ["is_admin"]
     search_fields = ["name", "email"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return bool(
+            request.user.is_superuser and super().has_change_permission(request, obj)
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if not request.user.is_superuser and "is_admin" not in fields:
+            fields.append("is_admin")
+        return fields
+
+    def save_model(self, request, obj, form, change):
+        if not change or not request.user.is_superuser:
+            raise PermissionDenied("Only superusers can update guest admin status.")
+        obj.save(update_fields=["is_admin", "updated_at"])
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("Guests cannot be deleted from admin.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Guests cannot be deleted from admin.")
 
 
 class AnimeAdmin(admin.ModelAdmin):
@@ -714,9 +763,9 @@ class ApiClientAdmin(admin.ModelAdmin):
         active = queryset.filter(revoked_at__isnull=True)
         count = active.update(revoked_at=now)
         skipped = queryset.count() - count
-        msg = f"已撤销 {count} 个客户端。"
+        msg = f"Revoked {count} client{pluralize(count)}."
         if skipped:
-            msg += f" {skipped} 个已处于撤销状态，跳过。"
+            msg += f" Skipped {skipped} already revoked client{pluralize(skipped)}."
         self.message_user(request, msg, level=messages.SUCCESS)
 
 
@@ -785,14 +834,19 @@ class OAuthProviderAdmin(admin.ModelAdmin):
 class OAuthIdentityAdmin(admin.ModelAdmin):
     list_display = ["guest", "provider", "user_id", "created_at", "updated_at"]
     list_filter = ["provider"]
+    list_select_related = ["guest", "provider"]
     search_fields = ["guest__name", "provider__provider_key", "user_id"]
     readonly_fields = [
-        "created_at",
-        "updated_at",
+        "guest",
+        "provider",
+        "user_id",
         "masked_access_token",
         "masked_refresh_token",
+        "expires_at",
+        "extra_data",
+        "created_at",
+        "updated_at",
     ]
-    autocomplete_fields = ["guest", "provider"]
 
     fieldsets = [
         (None, {"fields": ["guest", "provider", "user_id"]}),
@@ -803,6 +857,24 @@ class OAuthIdentityAdmin(admin.ModelAdmin):
         ("Extra Data", {"fields": ["extra_data"]}),
         ("Timestamps", {"fields": ["created_at", "updated_at"]}),
     ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        raise PermissionDenied("OAuth identities are read-only in admin.")
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("OAuth identities are read-only in admin.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("OAuth identities are read-only in admin.")
 
     @admin.display(description="Access Token")
     def masked_access_token(self, obj):

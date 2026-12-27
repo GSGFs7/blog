@@ -63,7 +63,11 @@ spec:
             - blog
             - worker
             - --loglevel=info
+            - --pool=prefork
             - --concurrency=1
+            - --prefetch-multiplier=1
+            - --max-tasks-per-child=100
+            - --max-memory-per-child=524288
           envFrom:
             - configMapRef:
                 name: blog-config

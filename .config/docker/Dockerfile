@@ -36,6 +36,7 @@ RUN rustup set profile minimal && cargo --version
 COPY --chown=user:user pyproject.toml uv.lock package.json pnpm-lock.yaml pnpm-workspace.yaml /app/
 COPY --chown=user:user patches /app/patches
 COPY --chown=user:user native/crc64nvme /app/native/crc64nvme
+COPY --chown=user:user native/jieba /app/native/jieba
 COPY --chown=user:user native/markdown /app/native/markdown
 COPY --chown=user:user scripts/copy-katex.mjs /app/scripts/
 RUN uv sync --frozen --no-dev --extra ml --no-install-project --no-cache && \

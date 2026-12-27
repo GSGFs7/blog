@@ -194,7 +194,7 @@ services:
       start_interval: 10s
 
   blog-redis:
-    image: docker.io/library/redis:8-alpine
+    image: docker.io/library/redis:8.12.2-alpine
     container_name: blog-redis
     ports:
       - "6379:6379"
@@ -211,7 +211,7 @@ services:
 
   blog-llama-cpp:
     profiles: ["ai"]
-    image: ghcr.io/ggml-org/llama.cpp:server
+    image: ghcr.io/ggml-org/llama.cpp:server-b13728
     container_name: blog-llama-cpp
     volumes:
       - ./sentence_transformers_models:/models
@@ -231,7 +231,7 @@ services:
 
   blog-gomodel:
     profiles: ["ai"]
-    image: docker.io/enterpilot/gomodel:0.2.7
+    image: docker.io/enterpilot/gomodel:0.2.15
     container_name: blog-gomodel
     environment:
       GOMODEL_MASTER_KEY: ${REMOTE_EMBEDDING_API_KEY:-sk-1234}
@@ -258,7 +258,7 @@ services:
 
   blog-prometheus:
     profiles: ["monitoring"]
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: blog-prometheus
     volumes:
       - ./.config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -269,7 +269,7 @@ services:
 
   blog-grafana:
     profiles: ["monitoring"]
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.1
     container_name: blog-grafana
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=123456

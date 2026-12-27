@@ -27,6 +27,7 @@ from api.schemas import (
 from core.hash import calculate_blake3_hash
 
 router = Router()
+SEARCH_CACHE_PREFIX = "post_search:v2"
 
 
 @router.get("", response=List[PostCardSchema])
@@ -39,6 +40,9 @@ async def get_all_posts(request):
             "content",
             "content_html",
             "toc",
+            "tokenized_title",
+            "tokenized_keywords",
+            "tokenized_meta_description",
             "tokenized_content",
             "pg_gin_search_vector",
         )
@@ -112,7 +116,7 @@ class PostSimilarityPagination(Pagination):
     },
 )
 @rate_limit(key_prefix="post_search", max_requests=50, window=1)
-@decorate_view(cache_page(3600))  # 1h
+@decorate_view(cache_page(3600, key_prefix=SEARCH_CACHE_PREFIX))  # 1h
 @paginate(PostSimilarityPagination)
 async def get_post_cards_from_query(request, q: str):
     # length limit
@@ -123,7 +127,7 @@ async def get_post_cards_from_query(request, q: str):
 
     # caching
     hashed_query = calculate_blake3_hash(q)
-    cache_key = f"post_search:{hashed_query}"
+    cache_key = f"{SEARCH_CACHE_PREFIX}:{hashed_query}"
     if not (result := await cache.aget(cache_key, False)):
         # query the search
         result = await sync_to_async(post_search)(q)
