@@ -10,13 +10,13 @@ when:
 
 services:
   db:
-    image: docker.io/pgvector/pgvector:pg18-trixie
+    image: docker.io/pgvector/pgvector:0.8.7-pg19-trixie
     environment:
       POSTGRES_DB: woodpecker_test
       POSTGRES_USER: woodpecker_test_user
       POSTGRES_PASSWORD: woodpecker_test_passwd
   redis:
-    image: docker.io/library/redis:8-alpine
+    image: docker.io/library/redis:8.12.2-alpine
 
 steps:
   - name: test
