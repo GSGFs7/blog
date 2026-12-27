@@ -545,6 +545,42 @@ class TestMarkdownImageOptimization(TestCase):
             html = Markdown().render(f"![caption]({resource.checksum})")
 
         self.assertIn("<picture>", html)
+        self.assertIn("--md-img-ratio:1", html)
+
+    def test_markdown_image_size_syntax_with_image_resource(self):
+        resource = self.create_image_resource()
+        resource.width = 900
+        resource.height = 1250
+        resource.save(update_fields=["width", "height"])
+
+        default_html = Markdown().render(f"![巨石]({resource.checksum})")
+        self.assertIn('data-caption="巨石"', default_html)
+        self.assertIn("--md-img-ratio:0.72", default_html)
+        self.assertNotIn("data-md-size", default_html)
+
+        sized_html = Markdown().render(f"![巨石|320]({resource.checksum})")
+        self.assertIn('data-caption="巨石"', sized_html)
+        self.assertIn('data-md-size="320px"', sized_html)
+        self.assertIn("width:320px", sized_html)
+        self.assertIn('width="900"', sized_html)
+        self.assertIn('height="1250"', sized_html)
+        self.assertNotIn("--md-img-ratio", sized_html)
+
+        percent_html = Markdown().render(f"![巨石|50%]({resource.checksum})")
+        self.assertIn('data-md-size="50%"', percent_html)
+        self.assertIn("width:50%", percent_html)
+
+        full_html = Markdown().render(f"![巨石|full]({resource.checksum})")
+        self.assertIn('data-md-size="full"', full_html)
+        self.assertNotIn("--md-img-ratio", full_html)
+
+        empty_caption_html = Markdown().render(f"![|280]({resource.checksum})")
+        self.assertIn('data-caption=""', empty_caption_html)
+        self.assertIn('data-md-size="280px"', empty_caption_html)
+
+        escaped_html = Markdown().render(rf"![巨石\|320]({resource.checksum})")
+        self.assertIn('data-caption="巨石|320"', escaped_html)
+        self.assertNotIn("data-md-size", escaped_html)
 
 
 class TestMarkdownProductionEntrypoints(TestCase):

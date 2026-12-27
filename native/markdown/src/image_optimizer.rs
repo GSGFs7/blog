@@ -18,20 +18,47 @@ static SAFE_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+fn format_aspect_ratio(width: u32, height: u32) -> Option<String> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let formatted = format!("{:.4}", f64::from(width) / f64::from(height));
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    Some(trimmed.to_owned())
+}
+
+fn has_css_dimension(style: &str) -> bool {
+    style.split(';').any(|declaration| {
+        let Some((property, _)) = declaration.split_once(':') else {
+            return false;
+        };
+        matches!(
+            property.trim().to_ascii_lowercase().as_str(),
+            "width" | "height"
+        )
+    })
+}
+
 pub(crate) fn inject_placeholders(
     html: &str,
     images: &HashMap<String, ImageMetadata>,
 ) -> Result<String, RewritingError> {
-    let placeholders: HashMap<_, _> = images
+    let metadata_by_src: HashMap<_, _> = images
         .values()
         .filter_map(|image| {
-            let placeholder = image.placeholder.as_deref()?;
-            SAFE_PLACEHOLDER
-                .is_match(placeholder)
-                .then_some((image.src.as_str(), placeholder))
+            let placeholder = image
+                .placeholder
+                .as_deref()
+                .filter(|value| SAFE_PLACEHOLDER.is_match(value));
+            let ratio = match (image.width, image.height) {
+                (Some(width), Some(height)) => format_aspect_ratio(width, height),
+                _ => None,
+            };
+            (placeholder.is_some() || ratio.is_some())
+                .then_some((image.src.as_str(), (placeholder, ratio)))
         })
         .collect();
-    if placeholders.is_empty() {
+    if metadata_by_src.is_empty() {
         return Ok(html.to_owned());
     }
     rewrite_str(
@@ -41,28 +68,45 @@ pub(crate) fn inject_placeholders(
             |element: &mut Element<'_, '_>| {
                 let src = element.get_attribute("src").unwrap();
                 let src = decode_html_entities(&src);
-                let Some(placeholder) = placeholders.get(src.as_ref()) else {
+                let Some((placeholder, ratio)) = metadata_by_src.get(src.as_ref()) else {
                     return Ok(());
                 };
 
                 let style = element.get_attribute("style").unwrap_or_default();
                 let style = decode_html_entities(&style);
-                let separator = if style.is_empty() { "" } else { ";" };
-                let style = format!(
-                    "{style}{separator}background-image:url({placeholder});background-size:cover"
-                );
-                element.set_attribute("style", &escape_html(&style))?;
-
-                let class = element.get_attribute("class").unwrap_or_default();
-                let class = decode_html_entities(&class);
-                if !class
-                    .split_whitespace()
-                    .any(|name| name == "image-placeholder")
+                let mut additions = Vec::new();
+                let has_explicit_width_only = element.get_attribute("width").is_some()
+                    && element.get_attribute("height").is_none();
+                if let Some(ratio) = ratio
+                    && element.get_attribute("data-md-size").is_none()
+                    && !has_explicit_width_only
+                    && !has_css_dimension(&style)
                 {
-                    element.set_attribute(
-                        "class",
-                        &escape_html(format!("{class} image-placeholder").trim()),
-                    )?;
+                    additions.push(format!("--md-img-ratio:{ratio}"));
+                }
+                if let Some(placeholder) = placeholder {
+                    additions.push(format!(
+                        "background-image:url({placeholder});background-size:cover"
+                    ));
+                }
+                if !additions.is_empty() {
+                    let separator = if style.is_empty() { "" } else { ";" };
+                    let next_style = format!("{style}{separator}{}", additions.join(";"));
+                    element.set_attribute("style", &escape_html(&next_style))?;
+                }
+
+                if placeholder.is_some() {
+                    let class = element.get_attribute("class").unwrap_or_default();
+                    let class = decode_html_entities(&class);
+                    if !class
+                        .split_whitespace()
+                        .any(|name| name == "image-placeholder")
+                    {
+                        element.set_attribute(
+                            "class",
+                            &escape_html(format!("{class} image-placeholder").trim()),
+                        )?;
+                    }
                 }
                 Ok(())
             }
@@ -118,15 +162,13 @@ fn rewrite_image(
     if element.get_attribute("decoding").is_none() {
         element.set_attribute("decoding", "async")?;
     }
-    if let Some(width) = image.width
-        && element.get_attribute("width").is_none()
-    {
-        element.set_attribute("width", &width.to_string())?;
-    }
-    if let Some(height) = image.height
-        && element.get_attribute("height").is_none()
-    {
-        element.set_attribute("height", &height.to_string())?;
+    if element.get_attribute("width").is_none() && element.get_attribute("height").is_none() {
+        if let Some(width) = image.width {
+            element.set_attribute("width", &width.to_string())?;
+        }
+        if let Some(height) = image.height {
+            element.set_attribute("height", &height.to_string())?;
+        }
     }
 
     let mut sources = String::new();

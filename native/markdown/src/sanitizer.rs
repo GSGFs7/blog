@@ -99,7 +99,10 @@ fn build_sanitizer() -> Builder<'static> {
         .add_tag_attributes("a", &["href", "target"])
         .add_tag_attributes("annotation", &["encoding"])
         .add_tag_attributes("code", &["class"])
-        .add_tag_attributes("img", &["decoding", "loading", "style", "title"])
+        .add_tag_attributes(
+            "img",
+            &["data-md-size", "decoding", "loading", "style", "title"],
+        )
         .add_tag_attributes("input", &["checked", "disabled"])
         .add_tag_attributes("math", &["display", "xmlns"])
         .add_tag_attributes(
@@ -206,6 +209,10 @@ fn build_sanitizer() -> Builder<'static> {
 }
 
 fn filter_attribute<'a>(tag: &str, attribute: &str, value: &'a str) -> Option<Cow<'a, str>> {
+    if tag == "img" && attribute == "data-md-size" && !crate::image_size::is_valid_size_attr(value)
+    {
+        return None;
+    }
     if attribute == "style"
         && CSS_DATA_URL
             .captures_iter(value)

@@ -116,7 +116,8 @@ class MarkdownItTests(unittest.TestCase):
         self.assertIn('<source srcset="/media/image.webp" type="image/webp">', html)
         self.assertIn(
             '<img src="/media/image.jpg" alt="caption" loading="lazy" '
-            'decoding="async" width="640" height="480">',
+            'decoding="async" width="640" height="480" '
+            'style="--md-img-ratio:1.3333">',
             html,
         )
 

@@ -25,6 +25,8 @@
     --md-link: #0969da;
     --md-hr-bg: #d0d7de;
     --md-syntax-fg: #0969da;
+    --md-img-max-height: min(65dvh, 36rem);
+    --md-img-min-capped-width: 22rem;
 
     /* Syntax Highlighting */
     --syn-comment: #6e7781;
@@ -426,6 +428,36 @@
     align-items: center;
     justify-content: center;
     margin: 1.5em 2em;
+  }
+
+  .markdown-body .md-img-container picture:not(:where([data-solid-island] *)) {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .markdown-body .md-img-container img:not(:where([data-solid-island] *)) {
+    height: auto;
+    max-width: 100%;
+  }
+
+  .markdown-body
+    .md-img-container
+    img[style*="--md-img-ratio"]:not([data-md-size]):not(:where([data-solid-island] *)) {
+    max-width: min(
+      100%,
+      max(var(--md-img-min-capped-width), calc(var(--md-img-max-height) * var(--md-img-ratio)))
+    );
+  }
+
+  .markdown-body
+    .md-img-container
+    img:not([style*="--md-img-ratio"]):not([data-md-size]):not([width]:not([height])):not(
+      [style*="width"]
+    ):not([style*="height"]):not(:where([data-solid-island] *)) {
+    width: auto;
+    max-height: var(--md-img-max-height);
   }
 
   @media (max-width: 767px) {
