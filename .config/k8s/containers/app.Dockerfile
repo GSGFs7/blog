@@ -27,7 +27,7 @@ RUN pacman-key --init && \
 USER user
 
 COPY rust-toolchain.toml /app/
-RUN rustup set profile minimal && cargo --version
+RUN rustup set profile minimal && cargo --version && rustup toolchain install 1.100.0 --profile minimal
 
 # Pre-install Python and frontend dependencies
 COPY --chown=user:user pyproject.toml uv.lock package.json pnpm-lock.yaml pnpm-workspace.yaml /app/
@@ -36,7 +36,8 @@ COPY --chown=user:user native/crc64nvme /app/native/crc64nvme
 COPY --chown=user:user native/jieba /app/native/jieba
 COPY --chown=user:user native/markdown /app/native/markdown
 COPY --chown=user:user scripts/copy-katex.mjs /app/scripts/
-RUN uv sync --frozen --no-dev --no-install-project --no-cache && \
+RUN rustup override set --path native/jieba 1.100.0 && \
+    UV_CONCURRENT_BUILDS=1 CARGO_BUILD_JOBS=1 uv sync --frozen --no-dev --no-install-project --no-cache && \
     pnpm install --frozen-lockfile
 
 # Copy project files, build frontend, and collect static
