@@ -15,12 +15,33 @@ services:
       POSTGRES_DB: woodpecker_test
       POSTGRES_USER: woodpecker_test_user
       POSTGRES_PASSWORD: woodpecker_test_passwd
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: "128Mi"
+          limits:
+            memory: "512Mi"
   redis:
     image: docker.io/library/redis:8.12.2-alpine
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: "32Mi"
+          limits:
+            memory: "128Mi"
 
 steps:
   - name: test
     image: docker.io/library/archlinux:latest
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: "1Gi"
+          limits:
+            memory: "3Gi"
     environment:
       DEBUG: "True"
       APP_BUILD_ID: test
@@ -42,13 +63,21 @@ steps:
       REMOTE_EMBEDDING_MODEL_NAME: embeddinggemma-300m
       UV_VENV_COPY: "1"
       UV_LINK_MODE: "copy"
+      UV_CONCURRENT_DOWNLOADS: "2"
+      UV_CONCURRENT_INSTALLS: "2"
+      NODE_OPTIONS: "--max-old-space-size=1536"
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "1"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+      RUST_TEST_THREADS: "1"
     commands:
       # env setup
       - pacman -Syu base-devel uv git python perl-image-exiftool nodejs pnpm chromium firefox rustup --noconfirm
       - rustup set profile minimal
       - cargo --version
       - ln -s /usr/bin/vendor_perl/exiftool /usr/bin/exiftool # fix exiftool path
-      - pnpm install --frozen-lockfile
+      - pnpm install --frozen-lockfile --network-concurrency=4
       - pnpm exec playwright install
       - uv sync --frozen
 
@@ -69,7 +98,7 @@ steps:
 
       # build and unit tests
       - pnpm run build:all
-      - pnpm run test --coverage
+      - pnpm run test --coverage --maxWorkers=1 --no-file-parallelism
       - cargo test --manifest-path native/jieba/Cargo.toml
       - cargo test --manifest-path native/markdown/Cargo.toml
       - cargo test --locked --manifest-path native/pow/Cargo.toml
@@ -79,9 +108,9 @@ steps:
       - uv run coverage xml -i
 
       # e2e tests
-      - pnpm run test:e2e:base:htmx
-      - pnpm run test:e2e:htmx
-      - pnpm run test:e2e:base:native
-      - pnpm run test:e2e:native
-      - pnpm run test:e2e:compatibility
-      - E2E_SUITE=ssr pnpm exec playwright test
+      - pnpm run test:e2e:base:htmx --workers=1
+      - pnpm run test:e2e:htmx --workers=1
+      - pnpm run test:e2e:base:native --workers=1
+      - pnpm run test:e2e:native --workers=1
+      - pnpm run test:e2e:compatibility --workers=1
+      - E2E_SUITE=ssr pnpm exec playwright test --workers=1
