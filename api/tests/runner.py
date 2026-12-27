@@ -16,7 +16,6 @@ class QuietTestRunner(DiscoverRunner):
 
         # Disable specific loggers that produce noisy output
         logger_configs = {
-            "jieba": logging.WARNING,
             "sentence_transformers": logging.WARNING,
             "transformers": logging.WARNING,
             "huggingface_hub": logging.WARNING,
@@ -45,21 +44,6 @@ class QuietTestRunner(DiscoverRunner):
         os.environ["TRANSFORMERS_VERBOSITY"] = "error"
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-        # Try to configure jieba logging if available
-        try:
-            import jieba
-
-            # jieba may have setLogLevel attribute
-            if hasattr(jieba, "setLogLevel"):
-                jieba.setLogLevel(logging.WARNING)
-        except ImportError, AttributeError:
-            # jieba is optional or may not support setLogLevel;
-            # ignore if configuration fails.
-            logging.getLogger(__name__).debug(
-                "Could not configure jieba logging; "
-                "proceeding without jieba-specific log settings."
-            )
-
     def teardown_test_environment(self, **kwargs):
         """Restore logging configuration after tests."""
         # Restore root logger level to INFO (default)
@@ -67,7 +51,6 @@ class QuietTestRunner(DiscoverRunner):
 
         # Re-enable propagation for noisy loggers
         noisy_loggers = [
-            "jieba",
             "sentence_transformers",
             "transformers",
             "huggingface_hub",

@@ -159,6 +159,13 @@ class LocalEmbeddingTest(_EmbeddingModelMixin, SimpleTestCase):
         self.assertEqual(model.embed_query("hello"), [1.5, 2.0, 3.25])
         self.assertEqual(model.model.query_calls, ["hello"])
 
+    @override_settings(MODEL_NAME="google/embeddinggemma-300m")
+    def test_embeddinggemma_document_title(self):
+        model = LocalEmbedding()
+        with patch.object(model.model, "encode_document", return_value=[1.0]) as encode:
+            model.embed_documents(["内容"], title="标题")
+        encode.assert_called_once_with("内容", prompt="title: 标题 | text: ")
+
     def test_embed_documents_casts_each_document_to_floats(self):
         model = LocalEmbedding()
 
@@ -210,6 +217,24 @@ class RemoteEmbeddingTest(_EmbeddingModelMixin, SimpleTestCase):
                 "headers": {"Authorization": "Bearer test-key"},
                 "timeout": 30.0,
             },
+        )
+
+    @override_settings(REMOTE_EMBEDDING_MODEL_NAME="embeddinggemma-300m")
+    def test_embeddinggemma_prompts(self):
+        model = RemoteEmbedding()
+        response = FakeResponse({"data": [{"index": 0, "embedding": [1.0]}]})
+        model.client = FakeClient(response)
+        model.aclient = FakeAsyncClient(response)
+        model.embed_query("如何搜索")
+        model.embed_documents(["内容"], title="标题")
+        async_to_sync(model.aembed_query)("如何搜索")
+        async_to_sync(model.aembed_documents)(["内容"], title="标题")
+        self.assertEqual(model.client.posts, model.aclient.posts)
+        self.assertEqual(
+            model.client.posts[0][1]["input"], "task: search result | query: 如何搜索"
+        )
+        self.assertEqual(
+            model.client.posts[1][1]["input"], ["title: 标题 | text: 内容"]
         )
 
     def test_embed_query_posts_openai_payload(self):

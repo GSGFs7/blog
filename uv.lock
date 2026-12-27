@@ -657,7 +657,7 @@ dependencies = [
     { name = "django-redis" },
     { name = "gunicorn" },
     { name = "httpx2" },
-    { name = "jieba" },
+    { name = "jieba-rs-py" },
     { name = "markdown-it-rs-py" },
     { name = "pgvector" },
     { name = "pillow" },
@@ -710,7 +710,7 @@ requires-dist = [
     { name = "gunicorn", specifier = ">=23.0.0" },
     { name = "httpx2", specifier = ">=2.7.0" },
     { name = "huggingface-hub", marker = "extra == 'ml'", specifier = ">=1.20.1" },
-    { name = "jieba", git = "https://github.com/GSGFs7/jieba.git?rev=master" },
+    { name = "jieba-rs-py", directory = "native/jieba" },
     { name = "markdown-it-rs-py", directory = "native/markdown" },
     { name = "pgvector", specifier = ">=0.4.1" },
     { name = "pillow", specifier = ">=11.3.0" },
@@ -918,9 +918,9 @@ wheels = [
 ]
 
 [[package]]
-name = "jieba"
-version = "0.42.1"
-source = { git = "https://github.com/GSGFs7/jieba.git?rev=master#08de06d3db085ac392b2568c967e9166a47b64d2" }
+name = "jieba-rs-py"
+version = "0.1.0"
+source = { directory = "native/jieba" }
 
 [[package]]
 name = "jinja2"

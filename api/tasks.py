@@ -88,20 +88,23 @@ def rerender_post_markdown_task(post_id: int):
 
 @shared_task
 def generate_post_chunks_embedding_task(post_id: int):
-    posts = Post.objects.filter(pk=post_id).values_list("content", flat=True)
-    content = posts.first()
-    if content is None:
+    posts = Post.objects.filter(pk=post_id).values_list("title", "content")
+    snapshot = posts.first()
+    if snapshot is None:
         return
 
+    title, content = snapshot
     text_chunks = chunk_text(content)
-    vectors = get_ml_model().embed_documents(text_chunks) if text_chunks else []
+    vectors = (
+        get_ml_model().embed_documents(text_chunks, title=title) if text_chunks else []
+    )
     new_chunks = [
         PostChunk(post_id=post_id, content=text, embedding=vector, chunk_index=i)
         for i, (text, vector) in enumerate(zip(text_chunks, vectors, strict=True))
     ]
 
     with transaction.atomic():
-        if posts.select_for_update().first() != content:
+        if posts.select_for_update().first() != snapshot:
             return
         PostChunk.objects.filter(post_id=post_id).delete()
         PostChunk.objects.bulk_create(new_chunks)

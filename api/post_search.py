@@ -1,8 +1,10 @@
 import logging
-from typing import Dict, List, Optional, TypedDict
+import re
+from typing import List, Optional, TypedDict
 
 from django.contrib.postgres.search import SearchQuery, SearchRank
-from django.db.models import F, Min
+from django.db.models import Case, F, Min, When
+from jieba_rs_py import tokenize_query
 from pgvector.django import CosineDistance
 
 from api.models import Post, PostChunk
@@ -11,7 +13,8 @@ from api.tasks import generate_search_embedding_task
 # only `post_search` function is useful
 __all__ = ["post_search"]
 
-CONFIDENCE = 0.6
+RRF_K = 60
+TECH_TERM = re.compile(r"[A-Za-z0-9_.+#-]+")
 RELATIVE_CUTOFF = 0.3
 
 logger = logging.getLogger(__name__)
@@ -22,34 +25,39 @@ class ScoreItem(TypedDict):
     score: float
 
 
+class LexicalItem(ScoreItem):
+    title_match: int
+
+
 class SearchResult(TypedDict):
     id: int
     hybrid_score: float
 
 
-def perform_full_text_search(query: str) -> List[ScoreItem]:
-    import jieba
-
-    # tokenize query
-    tokenized_query = " ".join(jieba.lcut(query, cut_all=True))
-    search_query = SearchQuery(tokenized_query, config="simple")
-
-    # perform query
-    rows = (
-        Post.objects.annotate(
-            score=SearchRank(
-                F("pg_gin_search_vector"),
-                search_query,
-            )
-        )
-        .filter(
-            status="published",
-            pg_gin_search_vector=search_query,
-        )
-        .values("id", "score")
+def perform_full_text_search(query: str) -> List[LexicalItem]:
+    search_query = SearchQuery(tokenize_query(query), config="simple")
+    tagged = Post.tags.through.objects.filter(tag__name__iexact=query).values("post_id")
+    posts = Post.objects.order_by()
+    matches = (
+        posts.filter(pg_gin_search_vector=search_query)
+        .values("pk")
+        .union(posts.filter(title=query).values("pk"), tagged, all=True)
     )
-
-    return [ScoreItem(**r) for r in rows]
+    rows = (
+        Post.objects.filter(status="published", pk__in=matches)
+        .annotate(
+            title_match=Case(
+                When(title__iexact=query, then=2),
+                When(title__icontains=query, then=1),
+                default=0,
+            ),
+            score=SearchRank(F("pg_gin_search_vector"), search_query)
+            + Case(When(pk__in=tagged, then=0.4), default=0.0),
+        )
+        .order_by("-title_match", "-score", "id")
+        .values("id", "score", "title_match")
+    )
+    return [LexicalItem(**r) for r in rows]
 
 
 def perform_semantic_search(query: str) -> Optional[List[ScoreItem]]:
@@ -69,10 +77,10 @@ def perform_semantic_search(query: str) -> Optional[List[ScoreItem]]:
         .annotate(
             dist=CosineDistance("embedding", query_embedding),
         )
-        .filter(dist__lt=CONFIDENCE)
+        .filter(dist__lt=0.60 if TECH_TERM.fullmatch(query) else 0.65)
         .values("post_id")
         .annotate(min_dist=Min("dist"))
-        .order_by("min_dist")
+        .order_by("min_dist", "post_id")
     )
 
     return [ScoreItem(id=r["post_id"], score=r["min_dist"]) for r in rows]
@@ -80,74 +88,31 @@ def perform_semantic_search(query: str) -> Optional[List[ScoreItem]]:
 
 # TODO: asynchronization
 def post_search(query: str) -> List[SearchResult]:
-    vec_candidates = perform_semantic_search(query)
-    fts_candidates = perform_full_text_search(query)
-
-    if vec_candidates is None:
-        # fallback to pure FTS
-        sorted_fts = sorted(fts_candidates, key=lambda x: x["score"], reverse=True)
-        return [
-            SearchResult(id=item["id"], hybrid_score=item["score"])
-            for item in sorted_fts
-        ]
-
-    # ranking mapping
-    # higher FTS score is better, smaller vector distance is better
-    fts_rank = _build_rank_map(fts_candidates, reverse=True)
-    vec_rank = _build_rank_map(vec_candidates, reverse=False)
-
-    # merge and remove duplicates
-    candidate_ids = set(fts_rank) | set(vec_rank)
-    if not candidate_ids:
+    query = query.strip()
+    if not query:
+        return []
+    lexical = perform_full_text_search(query)
+    semantic = perform_semantic_search(query) or []
+    if not lexical and not semantic:
         return []
 
-    # combined score
-    k = 60
-    candidates: List[SearchResult] = []
-    for cid in candidate_ids:
-        # RRF: score = sum(1 / (k + rank))
-        score = 0.0
-        if cid in fts_rank:
-            score += 1.0 / (k + fts_rank[cid])
-        if cid in vec_rank:
-            score += 1.0 / (k + vec_rank[cid])
-        candidates.append(SearchResult(id=cid, hybrid_score=score))
+    lexical_weight = 0.5
+    if TECH_TERM.fullmatch(query):
+        lexical_weight = 0.85
+    elif query.startswith(("如何", "怎么", "为什么")) or query.endswith(("?", "？")):
+        lexical_weight = 0.35
 
-    candidates.sort(key=lambda x: x["hybrid_score"], reverse=True)
-    return _apply_relative_cutoff(candidates, RELATIVE_CUTOFF)
+    scores: dict[int, float] = {}
+    for items, weight in ((lexical, lexical_weight), (semantic, 1 - lexical_weight)):
+        for rank, item in enumerate(items, start=1):
+            pk = item["id"]
+            scores[pk] = scores.get(pk, 0.0) + weight / (RRF_K + rank)
 
-
-# --- helper functions ---
-
-
-def _build_rank_map(
-    items: List[ScoreItem],
-    reverse: bool = False,
-) -> Dict[int, int]:
-    """
-    convert search results into a dict of ID -> ranking
-    """
-
-    if not items:
-        return {}
-
-    sorted_items = sorted(items, key=lambda x: x["score"], reverse=reverse)
-    return {
-        # start from 1
-        item["id"]: i + 1
-        for i, item in enumerate(sorted_items)
-    }
-
-
-def _apply_relative_cutoff(
-    candidates: List[SearchResult], cutoff: float
-) -> List[SearchResult]:
-    """
-    remove trailing part
-    """
-
-    if not candidates:
-        return []
-
-    top_score = candidates[0]["hybrid_score"]
-    return [c for c in candidates if c["hybrid_score"] >= top_score * cutoff]
+    title_matches = {row["id"]: row["title_match"] for row in lexical}
+    cutoff = max(scores.values()) * RELATIVE_CUTOFF if semantic else 0
+    candidates = [
+        SearchResult(id=pk, hybrid_score=score + title_matches.get(pk, 0) / RRF_K)
+        for pk, score in scores.items()
+        if score >= cutoff or title_matches.get(pk)
+    ]
+    return sorted(candidates, key=lambda row: (-row["hybrid_score"], row["id"]))

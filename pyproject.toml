@@ -17,8 +17,7 @@ dependencies = [
     "django-redis>=7.0.0",
     "gunicorn>=23.0.0",
     "httpx2>=2.7.0", # well maintained httpx
-    # Using fork because original fxsjy/jieba is no longer maintained; this fork includes Python 3.13+ compatibility fixes
-    "jieba @ git+https://github.com/GSGFs7/jieba.git@master",
+    "jieba-rs-py",
     "markdown-it-rs-py",
     "pgvector>=0.4.1",
     "pillow>=11.3.0",
@@ -48,6 +47,7 @@ cdn-audit = ["playwright>=1.62.0"]
 
 [tool.uv.sources]
 crc64nvme-native = { path = "native/crc64nvme" }
+jieba-rs-py = { path = "native/jieba" }
 markdown-it-rs-py = { path = "native/markdown" }
 torch = { index = "pytorch" }
 

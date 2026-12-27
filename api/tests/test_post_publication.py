@@ -84,7 +84,7 @@ class PostPublicationTests(TestCase):
             Markdown().render_with_toc(self.post.content),
         )
 
-    def test_metadata_changes_skip_rendering_and_embedding(self):
+    def test_title_changes_refresh_only_embeddings(self):
         original_time = self.post.content_update_at
         with (
             self.captureOnCommitCallbacks() as callbacks,
@@ -95,7 +95,7 @@ class PostPublicationTests(TestCase):
             self.post.content = "Unsaved"
             self.post.save(update_fields=["order"])
         render.assert_not_called()
-        self.assertEqual(callbacks, [])
+        self.assertEqual(len(callbacks), 1)
         self.post.refresh_from_db()
         self.assertEqual(self.post.content, "# Original")
         self.assertIn("Original", self.post.content_html)
@@ -127,7 +127,7 @@ class PostPublicationTests(TestCase):
             self.post.content
         )
         with (
-            patch("jieba.lcut") as tokenize,
+            patch("api.services.post_content.tokenize_document") as tokenize,
             patch.object(Post, "save") as save,
             self.captureOnCommitCallbacks() as callbacks,
             self.assertNumQueries(2) as queries,
@@ -238,7 +238,7 @@ class PostEmbeddingTests(TransactionTestCase):
         )
 
     def test_stale_task_cannot_replace_newer_chunks(self):
-        def edit_during_inference(texts):
+        def edit_during_inference(texts, *, title):
             self.assertFalse(connection.in_atomic_block)
             self.assertTrue(self.post.chunks.filter(pk=self.chunk.pk).exists())
             self.post.content = "Changed"
@@ -251,6 +251,17 @@ class PostEmbeddingTests(TransactionTestCase):
         self.model.embed_documents.side_effect = edit_during_inference
         generate(self.post.pk)
         self.assertEqual(self.post.chunks.get().content, "Changed")
+
+    def test_title_change_during_inference_preserves_previous_chunks(self):
+        def rename(texts, *, title):
+            self.assertEqual(title, "Article")
+            self.post.title = "Renamed"
+            self.post.save(update_fields=["title"])
+            return [self.vector]
+
+        self.model.embed_documents.side_effect = rename
+        generate(self.post.pk)
+        self.assertEqual(self.post.chunks.get(), self.chunk)
 
     def test_failed_replacement_rolls_back_deletion(self):
         self.model.embed_documents.return_value = [self.vector]

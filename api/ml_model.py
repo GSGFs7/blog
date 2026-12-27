@@ -17,13 +17,21 @@ __all__ = [
 ]
 
 
+def _document_prompt(title: str) -> str:
+    return f"title: {title or 'none'} | text: "
+
+
 class EmbeddingProvider(ABC):
     @abstractmethod
-    def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+    def embed_documents(
+        self, texts: list[str], *, title: str = ""
+    ) -> list[list[float]]: ...
     @abstractmethod
     def embed_query(self, text: str) -> list[float]: ...
     @abstractmethod
-    async def aembed_documents(self, texts: list[str]) -> list[list[float]]: ...
+    async def aembed_documents(
+        self, texts: list[str], *, title: str = ""
+    ) -> list[list[float]]: ...
     @abstractmethod
     async def aembed_query(self, text: str) -> list[float]: ...
 
@@ -66,15 +74,27 @@ class LocalEmbedding(EmbeddingProvider):
         embedding: Any = self.model.encode_query(text)
         return self._to_float_list(embedding)
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(
+        self, texts: list[str], *, title: str = ""
+    ) -> list[list[float]]:
         self._validate_document_texts(texts)
-        return [self._to_float_list(self.model.encode_document(text)) for text in texts]
+        options = {}
+        if title and "embeddinggemma" in (settings.MODEL_NAME or "").lower():
+            options["prompt"] = _document_prompt(title)
+        return [
+            self._to_float_list(self.model.encode_document(text, **options))
+            for text in texts
+        ]
 
     async def aembed_query(self, text: str) -> list[float]:
         return await sync_to_async(self.embed_query, thread_sensitive=False)(text)
 
-    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
-        return await sync_to_async(self.embed_documents, thread_sensitive=False)(texts)
+    async def aembed_documents(
+        self, texts: list[str], *, title: str = ""
+    ) -> list[list[float]]:
+        return await sync_to_async(self.embed_documents, thread_sensitive=False)(
+            texts, title=title
+        )
 
     @staticmethod
     def _to_float_list(embedding: Any) -> list[float]:
@@ -110,24 +130,36 @@ class RemoteEmbedding(EmbeddingProvider):
         # mark as inited
         self._initialized = True
 
+    def _query_input(self, text: str) -> str:
+        if "embeddinggemma" in self.model_name.lower():
+            return f"task: search result | query: {text}"
+        return text
+
+    def _document_inputs(self, texts: list[str], title: str) -> list[str]:
+        if "embeddinggemma" in self.model_name.lower():
+            return [_document_prompt(title) + text for text in texts]
+        return texts
+
     def embed_query(self, text: str) -> list[float]:
         self._validate_query_text(text)
         response = self._get_client().post(
             self.OPENAI_EMBEDDINGS_ENDPOINT,
             json={
-                "input": text,
+                "input": self._query_input(text),
                 "model": self.model_name,
             },
         )
         response.raise_for_status()
         return response.json()["data"][0]["embedding"]
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(
+        self, texts: list[str], *, title: str = ""
+    ) -> list[list[float]]:
         self._validate_document_texts(texts)
         response = self._get_client().post(
             self.OPENAI_EMBEDDINGS_ENDPOINT,
             json={
-                "input": texts,
+                "input": self._document_inputs(texts, title),
                 "model": self.model_name,
             },
         )
@@ -140,19 +172,21 @@ class RemoteEmbedding(EmbeddingProvider):
         response = await self._get_aclient().post(
             self.OPENAI_EMBEDDINGS_ENDPOINT,
             json={
-                "input": text,
+                "input": self._query_input(text),
                 "model": self.model_name,
             },
         )
         response.raise_for_status()
         return response.json()["data"][0]["embedding"]
 
-    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+    async def aembed_documents(
+        self, texts: list[str], *, title: str = ""
+    ) -> list[list[float]]:
         self._validate_document_texts(texts)
         response = await self._get_aclient().post(
             self.OPENAI_EMBEDDINGS_ENDPOINT,
             json={
-                "input": texts,
+                "input": self._document_inputs(texts, title),
                 "model": self.model_name,
             },
         )

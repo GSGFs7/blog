@@ -58,7 +58,9 @@ steps:
       - pnpm run fmt:check
       - pnpm run typecheck
       - pnpm run lint
+      - cargo fmt --manifest-path native/jieba/Cargo.toml -- --check
       - cargo fmt --manifest-path native/markdown/Cargo.toml -- --check
+      - cargo clippy --manifest-path native/jieba/Cargo.toml --all-targets -- -D warnings
       - cargo clippy --manifest-path native/markdown/Cargo.toml --all-targets -- -D warnings
 
       # database setup
@@ -68,8 +70,10 @@ steps:
       # build and unit tests
       - pnpm run build:all
       - pnpm run test --coverage
+      - cargo test --manifest-path native/jieba/Cargo.toml
       - cargo test --manifest-path native/markdown/Cargo.toml
       - cargo test --locked --manifest-path native/pow/Cargo.toml
+      - uv run python -m unittest discover -s native/jieba/tests -p 'test_*.py'
       - uv run python -m unittest discover -s native/markdown/tests -p 'test_*.py'
       - uv run python -W default -m coverage run manage.py test -v 2
       - uv run coverage xml -i

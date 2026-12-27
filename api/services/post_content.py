@@ -1,3 +1,5 @@
+from jieba_rs_py import tokenize_document
+
 from api.markdown import Markdown
 from api.models import Post
 
@@ -6,9 +8,7 @@ def generate_post_fields(content: str, *, markdown_only: bool = False) -> dict:
     html, toc = Markdown().render_with_toc(content)
     fields = {"content_html": html, "toc": toc}
     if not markdown_only:
-        import jieba
-
-        fields["tokenized_content"] = " ".join(jieba.lcut(content, cut_all=True))
+        fields["tokenized_content"] = tokenize_document(content)
     return fields
 
 
