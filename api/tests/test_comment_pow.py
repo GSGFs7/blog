@@ -2,7 +2,9 @@ from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import httpx2
+from asgiref.sync import async_to_sync
 from django.conf import settings
+from django.core import signing
 from django.core.cache import cache
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils.crypto import get_random_string
@@ -23,11 +25,132 @@ SUBMIT_URL = "/api/comment/browser/new"
 CAPTCHA_URL = "/api/comment/browser/captcha"
 
 
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "comment-pow-unit-tests",
+        }
+    }
+)
 class CommentProofTest(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
     def test_pow_v1_vector(self):
         self.assertTrue(CommentPoW.proof_matches("test-token", 1138, 13))
         self.assertFalse(CommentPoW.proof_matches("test-token", 1138, 14))
         self.assertFalse(CommentPoW.proof_matches("test-token", 1137, 13))
+
+    def test_subject_binding_dynamic_difficulty_issued_at_and_replay(self):
+        now = 1_700_000_000.456
+        session_subject = CommentPoW.session_subject("sess-a")
+        anon_subject = CommentPoW.anonymous_subject("198.51.100.10/32")
+
+        for subject, other_subject, difficulty in (
+            (session_subject, CommentPoW.session_subject("sess-b"), 6),
+            (anon_subject, CommentPoW.anonymous_subject("198.51.100.11/32"), 8),
+            (
+                CommentPoW.session_subject("shared-id"),
+                CommentPoW.anonymous_subject("shared-id"),
+                7,
+            ),
+        ):
+            with self.subTest(subject=subject, difficulty=difficulty):
+                with patch("api.services.comment_pow.time") as clock:
+                    clock.time.return_value = now
+                    token, issued_difficulty, expires_at = CommentPoW.issue_challenge(
+                        subject, 42, difficulty=difficulty
+                    )
+
+                self.assertEqual(issued_difficulty, difficulty)
+                self.assertEqual(expires_at, int(now) + CommentPoW.CHALLENGE_TTL)
+
+                nonce = next(
+                    candidate
+                    for candidate in range(100_000)
+                    if CommentPoW.proof_matches(token, candidate, difficulty)
+                )
+
+                with patch("api.services.comment_pow.time") as clock:
+                    clock.time.return_value = now + 2.5
+                    self.assertIsNone(
+                        CommentPoW.verify_challenge(token, nonce, other_subject, 42)
+                    )
+                    self.assertIsNone(
+                        CommentPoW.verify_challenge(token, nonce, subject, 43)
+                    )
+                    self.assertIsNone(CommentPoW.verify_challenge(token, nonce, "", 42))
+                    verified = CommentPoW.verify_challenge(token, nonce, subject, 42)
+
+                self.assertIsNotNone(verified)
+                challenge_id, verified_expires_at, issued_at = verified
+                self.assertEqual(verified_expires_at, expires_at)
+                self.assertEqual(issued_at, int(now * 1000))
+
+                with patch("api.services.comment_pow.time") as clock:
+                    clock.time.return_value = expires_at
+                    self.assertIsNone(
+                        CommentPoW.verify_challenge(token, nonce, subject, 42)
+                    )
+
+                with patch("api.services.comment_pow.time") as clock:
+                    clock.time.return_value = now + 3
+                    self.assertTrue(
+                        async_to_sync(CommentPoW.consume_challenge)(
+                            challenge_id, verified_expires_at
+                        )
+                    )
+                    self.assertFalse(
+                        async_to_sync(CommentPoW.consume_challenge)(
+                            challenge_id, verified_expires_at
+                        )
+                    )
+
+    def test_rejects_invalid_inputs_and_legacy_payload(self):
+        with self.assertRaises(ValueError):
+            CommentPoW.issue_challenge("", 1)
+        for bad_difficulty in (-1, 0, 256, 257, True):
+            with self.subTest(bad_difficulty=bad_difficulty):
+                with self.assertRaises(ValueError):
+                    CommentPoW.issue_challenge("anon:1", 1, difficulty=bad_difficulty)
+
+        for boundary_difficulty in (1, 255):
+            with self.subTest(boundary_difficulty=boundary_difficulty):
+                token, issued_difficulty, _ = CommentPoW.issue_challenge(
+                    "anon:1", 1, difficulty=boundary_difficulty
+                )
+                self.assertEqual(issued_difficulty, boundary_difficulty)
+                self.assertTrue(token)
+
+        for bad_payload_difficulty in (0, 256):
+            with self.subTest(bad_payload_difficulty=bad_payload_difficulty):
+                token = signing.dumps(
+                    {
+                        "id": "boundary-id",
+                        "subject": CommentPoW._subject_binding("anon:1"),
+                        "post_id": 1,
+                        "difficulty": bad_payload_difficulty,
+                        "issued_at": 1_700_000_000_000,
+                        "expires_at": 9_999_999_999,
+                    },
+                    salt=CommentPoW.CHALLENGE_SALT,
+                )
+                self.assertIsNone(CommentPoW.verify_challenge(token, 0, "anon:1", 1))
+
+        legacy_token = signing.dumps(
+            {
+                "id": "legacy-id",
+                "session": "old-binding",
+                "post_id": 1,
+                "difficulty": 4,
+                "expires_at": 9_999_999_999,
+            },
+            salt=CommentPoW.CHALLENGE_SALT,
+        )
+        self.assertIsNone(
+            CommentPoW.verify_challenge(legacy_token, 0, "session:old", 1)
+        )
 
 
 @override_settings(
@@ -118,30 +241,279 @@ class BrowserCommentTest(TestCase):
         self.assertEqual(Comment.objects.count(), 1)
         self.notify.assert_not_called()
 
-    def test_get_current_captcha_mode_requires_oauth_and_disables_caching(self):
-        anonymous, _ = self.make_client(authenticated=False)
-        self.assertEqual(anonymous.get(CAPTCHA_URL).status_code, 401)
+    def test_get_captcha_returns_effective_config_and_issues_csrf_without_session(self):
+        anonymous = Client(enforce_csrf_checks=True)
+        with (
+            patch(
+                "django.contrib.sessions.backends.cache.SessionStore.save"
+            ) as save_session,
+            patch(
+                "django.contrib.sessions.backends.cache.SessionStore.asave"
+            ) as asave_session,
+        ):
+            anon_response = anonymous.get(CAPTCHA_URL)
+
+        self.assertEqual(anon_response.status_code, 200)
+        self.assertEqual(
+            anon_response.json(),
+            {
+                "mode": "pow",
+                "authenticated": False,
+                "allow_anonymous": True,
+                "turnstile_site_key": "",
+            },
+        )
+        self.assertIn("no-store", anon_response["Cache-Control"])
+        self.assertIn("private", anon_response["Cache-Control"])
+        self.assertIn(settings.CSRF_COOKIE_NAME, anon_response.cookies)
+        self.assertNotIn(settings.SESSION_COOKIE_NAME, anon_response.cookies)
+        save_session.assert_not_called()
+        asave_session.assert_not_called()
 
         response = self.client.get(CAPTCHA_URL)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"mode": "pow"})
+        self.assertEqual(
+            response.json(),
+            {
+                "mode": "pow",
+                "authenticated": True,
+                "allow_anonymous": True,
+                "turnstile_site_key": "",
+            },
+        )
         self.assertIn("no-store", response["Cache-Control"])
 
-        Captcha.objects.create(mode=Captcha.Mode.NONE)
-        self.assertEqual(self.client.get(CAPTCHA_URL).json(), {"mode": "none"})
+        captcha = Captcha.objects.create(
+            mode=Captcha.Mode.NONE,
+            allow_anonymous=False,
+            anonymous_mode=Captcha.Mode.TURNSTILE,
+            turnstile_site_key="site-key-123",
+            turnstile_hostnames="blog.example.com",
+        )
+        self.assertEqual(
+            self.client.get(CAPTCHA_URL).json(),
+            {
+                "mode": "none",
+                "authenticated": True,
+                "allow_anonymous": False,
+                "turnstile_site_key": "",
+            },
+        )
+        self.assertEqual(
+            anonymous.get(CAPTCHA_URL).json(),
+            {
+                "mode": "turnstile",
+                "authenticated": False,
+                "allow_anonymous": False,
+                "turnstile_site_key": "site-key-123",
+            },
+        )
 
-    def test_both_endpoints_require_oauth_session_and_csrf(self):
+        captcha.mode = Captcha.Mode.TURNSTILE
+        captcha.anonymous_mode = Captcha.Mode.POW
+        captcha.save(update_fields=["mode", "anonymous_mode"])
+        self.assertEqual(
+            self.client.get(CAPTCHA_URL).json(),
+            {
+                "mode": "turnstile",
+                "authenticated": True,
+                "allow_anonymous": False,
+                "turnstile_site_key": "site-key-123",
+            },
+        )
+        self.assertEqual(
+            anonymous.get(CAPTCHA_URL).json(),
+            {
+                "mode": "pow",
+                "authenticated": False,
+                "allow_anonymous": False,
+                "turnstile_site_key": "",
+            },
+        )
+
+        non_oauth_session = Client(enforce_csrf_checks=True)
+        session = non_oauth_session.session
+        session["unrelated"] = "value"
+        session.save()
+        self.assertEqual(
+            non_oauth_session.get(CAPTCHA_URL).json(),
+            {
+                "mode": "pow",
+                "authenticated": False,
+                "allow_anonymous": False,
+                "turnstile_site_key": "",
+            },
+        )
+
+        stale_oauth_session = Client(enforce_csrf_checks=True)
+        stale_session = stale_oauth_session.session
+        stale_session["unrelated"] = "keep-me"
+        stale_session[OAUTH_IDENTITY_SESSION_KEY] = 999_999
+        stale_session.save()
+        self.assertEqual(
+            stale_oauth_session.get(CAPTCHA_URL).json(),
+            {
+                "mode": "pow",
+                "authenticated": False,
+                "allow_anonymous": False,
+                "turnstile_site_key": "",
+            },
+        )
+        self.assertNotIn(OAUTH_IDENTITY_SESSION_KEY, stale_oauth_session.session)
+        self.assertEqual(stale_oauth_session.session["unrelated"], "keep-me")
+
+    def test_both_endpoints_enforce_csrf_for_both_visitors_without_creating_session(
+        self,
+    ):
         _, data = self.issue_proof()
-        anonymous, headers = self.make_client(authenticated=False)
+        anonymous = Client(enforce_csrf_checks=True)
+        captcha_response = anonymous.get(CAPTCHA_URL)
+        self.assertEqual(captcha_response.status_code, 200)
+        anon_csrf = captcha_response.cookies[settings.CSRF_COOKIE_NAME].value
+        anon_headers = {"X-CSRFToken": anon_csrf}
+
+        oauth_without_csrf_cookie, oauth_headers = self.make_client(authenticated=True)
+        del oauth_without_csrf_cookie.cookies[settings.CSRF_COOKIE_NAME]
+        mismatched_csrf = get_random_string(32)
+        while mismatched_csrf in {self.headers["X-CSRFToken"], anon_csrf}:
+            mismatched_csrf = get_random_string(32)
+
         for url, body in (
             (CHALLENGE_URL, {"post_id": self.post.pk}),
             (SUBMIT_URL, data),
         ):
             with self.subTest(url=url):
                 self.assertEqual(self.post_json(url, body, headers={}).status_code, 403)
-                response = self.post_json(url, body, client=anonymous, headers=headers)
+                self.assertEqual(
+                    self.post_json(
+                        url, body, headers={"X-CSRFToken": "wrong-token"}
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.post_json(
+                        url, body, headers={"X-CSRFToken": mismatched_csrf}
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.post_json(
+                        url,
+                        body,
+                        client=oauth_without_csrf_cookie,
+                        headers=oauth_headers,
+                    ).status_code,
+                    403,
+                )
+
+                fresh_anon = Client(enforce_csrf_checks=True)
+                self.assertEqual(
+                    self.post_json(
+                        url, body, client=fresh_anon, headers={}
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.post_json(
+                        url,
+                        body,
+                        client=fresh_anon,
+                        headers={"X-CSRFToken": mismatched_csrf},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.post_json(url, body, client=anonymous, headers={}).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.post_json(
+                        url,
+                        body,
+                        client=anonymous,
+                        headers={"X-CSRFToken": "wrong-token"},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.post_json(
+                        url,
+                        body,
+                        client=anonymous,
+                        headers={"X-CSRFToken": mismatched_csrf},
+                    ).status_code,
+                    403,
+                )
+
+                with (
+                    patch(
+                        "django.contrib.sessions.backends.cache.SessionStore.save"
+                    ) as save_session,
+                    patch(
+                        "django.contrib.sessions.backends.cache.SessionStore.asave"
+                    ) as asave_session,
+                ):
+                    response = self.post_json(
+                        url, body, client=anonymous, headers=anon_headers
+                    )
                 self.assertEqual(response.status_code, 401)
+                self.assertNotIn(settings.SESSION_COOKIE_NAME, response.cookies)
+                save_session.assert_not_called()
+                asave_session.assert_not_called()
         self.assertFalse(Comment.objects.exists())
+
+    def test_anonymous_ip_rate_limit_does_not_exhaust_oauth_quota(self):
+        anonymous = Client(enforce_csrf_checks=True)
+        captcha_response = anonymous.get(CAPTCHA_URL)
+        anon_headers = {
+            "X-CSRFToken": captcha_response.cookies[settings.CSRF_COOKIE_NAME].value
+        }
+
+        for _ in range(59):
+            self.assertEqual(anonymous.get(CAPTCHA_URL).status_code, 200)
+        self.assertEqual(anonymous.get(CAPTCHA_URL).status_code, 429)
+        self.assertEqual(self.client.get(CAPTCHA_URL).status_code, 200)
+
+        for _ in range(60):
+            self.assertEqual(
+                self.post_json(
+                    CHALLENGE_URL,
+                    {"post_id": self.post.pk},
+                    client=anonymous,
+                    headers=anon_headers,
+                ).status_code,
+                401,
+            )
+        self.assertEqual(
+            self.post_json(
+                CHALLENGE_URL,
+                {"post_id": self.post.pk},
+                client=anonymous,
+                headers=anon_headers,
+            ).status_code,
+            429,
+        )
+        self.assertEqual(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code,
+            200,
+        )
+
+        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        body = {"post_id": self.post.pk, "content": "hello"}
+        for _ in range(60):
+            self.assertEqual(
+                self.post_json(
+                    SUBMIT_URL, body, client=anonymous, headers=anon_headers
+                ).status_code,
+                401,
+            )
+        self.assertEqual(
+            self.post_json(
+                SUBMIT_URL, body, client=anonymous, headers=anon_headers
+            ).status_code,
+            429,
+        )
+        self.assertEqual(self.post_json(SUBMIT_URL, body).status_code, 201)
 
     def test_invalid_proofs_do_not_consume_challenge(self):
         challenge, data = self.issue_proof()

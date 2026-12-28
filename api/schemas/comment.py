@@ -134,6 +134,9 @@ class CommentChallengeResponse(Schema):
 
 class CommentCaptchaResponse(Schema):
     mode: Literal["none", "pow", "turnstile"]
+    authenticated: bool
+    allow_anonymous: bool
+    turnstile_site_key: str = ""
 
 
 class BrowserCommentRequest(CommentChallengeRequest):

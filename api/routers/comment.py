@@ -4,13 +4,14 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.http import HttpRequest
+from django.middleware import csrf
+from django.utils.crypto import salted_hmac
 from ninja import Router, Status
 
-from api.auth import ApiClientAuth
+from api.auth import ApiClientAuth, browser_csrf
 from api.markdown import CommentMarkdown, CommentRenderError, CommentTooComplexError
 from api.models import Captcha, Comment, OAuthIdentity, Post
-from api.rate_limit import ais_rate_limited, rate_limit
-from api.routers.auth import oauth_session
+from api.rate_limit import ais_rate_limited
 from api.schemas import (
     CommentIdsSchema,
     CommentResponse,
@@ -121,20 +122,70 @@ def _create_comment(comment: Comment, success_status: int) -> Status:
     return Status(success_status, {"id": comment.pk})
 
 
+async def _request_oauth_identity(
+    request: HttpRequest,
+) -> tuple[OAuthIdentity | None, str | None]:
+    session_key = request.session.session_key
+    if session_key is None:
+        return None, None
+    return await request.aoauth_identity(), session_key
+
+
+async def _is_browser_ip_rate_limited(
+    request: HttpRequest,
+    key_prefix: str,
+    *,
+    authenticated: bool,
+    max_requests: int = 60,
+    window: int = 60,
+) -> bool:
+    client_ip = get_client_ip(request)
+    if client_ip is None:
+        return False
+    scope = "oauth" if authenticated else "anon"
+    ip_digest = salted_hmac(
+        f"blog-comment-rate-limit-v1:{key_prefix}:{scope}",
+        client_ip,
+        algorithm="sha256",
+    ).hexdigest()
+    return await ais_rate_limited(
+        f"{key_prefix}_{scope}",
+        ip_digest,
+        max_requests=max_requests,
+        window=window,
+    )
+
+
 @router.get(
     "/browser/captcha",
-    auth=oauth_session,
-    response={200: CommentCaptchaResponse, 401: MessageSchema, 429: MessageSchema},
+    response={200: CommentCaptchaResponse, 429: MessageSchema},
 )
-@rate_limit("comment_captcha_ip", max_requests=60, window=60)
 async def browser_comment_captcha(request: HttpRequest):
+    identity, _ = await _request_oauth_identity(request)
+    authenticated = identity is not None
+    if await _is_browser_ip_rate_limited(
+        request,
+        "comment_captcha_ip",
+        authenticated=authenticated,
+    ):
+        return Status(429, {"message": "Too many request"})
+
+    csrf.get_token(request)
     captcha = await Captcha.acurrent()
-    return {"mode": captcha.mode}
+    mode = captcha.mode if authenticated else captcha.anonymous_mode
+    return {
+        "mode": mode,
+        "authenticated": authenticated,
+        "allow_anonymous": captcha.allow_anonymous,
+        "turnstile_site_key": (
+            captcha.turnstile_site_key if mode == Captcha.Mode.TURNSTILE else ""
+        ),
+    }
 
 
 @router.post(
     "/browser/challenge",
-    auth=oauth_session,
+    auth=browser_csrf,
     response={
         200: CommentChallengeResponse,
         401: MessageSchema,
@@ -143,14 +194,19 @@ async def browser_comment_captcha(request: HttpRequest):
         429: MessageSchema,
     },
 )
-@rate_limit("comment_challenge_ip", max_requests=60, window=60)
 async def browser_comment_challenge(
     request: HttpRequest,
     body: CommentChallengeRequest,
 ):
-    identity = await request.aoauth_identity()
-    session_key = request.session.session_key
-    if identity is None or session_key is None:
+    identity, session_key = await _request_oauth_identity(request)
+    authenticated = identity is not None and session_key is not None
+    if await _is_browser_ip_rate_limited(
+        request,
+        "comment_challenge_ip",
+        authenticated=authenticated,
+    ):
+        return Status(429, {"message": "Too many request"})
+    if not authenticated:
         return Status(401, {"message": "Not authenticated"})
 
     captcha = await Captcha.acurrent()
@@ -172,7 +228,7 @@ async def browser_comment_challenge(
         return Status(404, {"message": "Post not found"})
 
     token, difficulty, expires_at = CommentPoW.issue_challenge(
-        session_key, body.post_id
+        CommentPoW.session_subject(session_key), body.post_id
     )
     return {"token": token, "difficulty": difficulty, "expires_at": expires_at}
 
@@ -180,8 +236,8 @@ async def browser_comment_challenge(
 def _prepare_captcha(
     captcha: Captcha,
     body: BrowserCommentRequest,
-    session_key: str,
-) -> tuple[tuple[str, int] | None, Status | None]:
+    subject: str,
+) -> tuple[tuple[str, int, int] | None, Status | None]:
     if captcha.mode == Captcha.Mode.POW:
         if body.token is None or body.nonce is None:
             return None, Status(400, {"message": "Proof of work is required"})
@@ -190,7 +246,7 @@ def _prepare_captcha(
                 400, {"message": "Invalid or expired comment challenge"}
             )
         proof = CommentPoW.verify_challenge(
-            body.token, body.nonce, session_key, body.post_id
+            body.token, body.nonce, subject, body.post_id
         )
         if proof is None:
             return None, Status(
@@ -210,12 +266,13 @@ def _prepare_captcha(
 async def _complete_captcha(
     captcha: Captcha,
     body: BrowserCommentRequest,
-    proof: tuple[str, int] | None,
+    proof: tuple[str, int, int] | None,
     *,
     remoteip: str | None,
 ) -> Status | None:
     if proof is not None:
-        if not await CommentPoW.consume_challenge(*proof):
+        challenge_id, expires_at, _ = proof
+        if not await CommentPoW.consume_challenge(challenge_id, expires_at):
             return Status(409, {"message": "Comment challenge no longer available"})
         return None
 
@@ -244,7 +301,7 @@ async def _complete_captcha(
 
 @router.post(
     "/browser/new",
-    auth=oauth_session,
+    auth=browser_csrf,
     response={
         201: IdSchema,
         400: MessageSchema,
@@ -256,11 +313,14 @@ async def _complete_captcha(
         503: MessageSchema,
     },
 )
-@rate_limit("comment_submit_ip", max_requests=60, window=60)
 async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
-    identity = await request.aoauth_identity()
-    session_key = request.session.session_key
-    if identity is None or session_key is None:
+    identity, session_key = await _request_oauth_identity(request)
+    authenticated = identity is not None and session_key is not None
+    if await _is_browser_ip_rate_limited(
+        request, "comment_submit_ip", authenticated=authenticated
+    ):
+        return Status(429, {"message": "Too many request"})
+    if not authenticated:
         return Status(401, {"message": "Not authenticated"})
 
     if await ais_rate_limited(
@@ -276,7 +336,9 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
         return Status(400, {"message": "Invalid comment content"})
 
     captcha = await Captcha.acurrent()
-    proof, error = _prepare_captcha(captcha, body, session_key)
+    proof, error = _prepare_captcha(
+        captcha, body, CommentPoW.session_subject(session_key)
+    )
     if error is not None:
         return error
 

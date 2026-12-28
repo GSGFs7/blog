@@ -5,10 +5,11 @@ import json
 import uuid
 
 from cryptography.fernet import InvalidToken
+from django.conf import settings
 from django.core.cache import cache
 from django.http.request import HttpRequest
 from ninja.errors import HttpError
-from ninja.security import HttpBearer
+from ninja.security import APIKeyCookie, HttpBearer
 
 from api.models import ApiClientCredential
 from core.fernet import get_fernet
@@ -81,3 +82,17 @@ class ApiClientAuth(HttpBearer):
         ):
             raise HttpError(403, "Insufficient API client scope")
         return client_id
+
+
+class BrowserCsrfCookie(APIKeyCookie):
+    param_name = settings.CSRF_COOKIE_NAME
+
+    def authenticate(
+        self,
+        request: HttpRequest,
+        key: str | None,
+    ) -> str:
+        return key or "csrf"
+
+
+browser_csrf = BrowserCsrfCookie()
