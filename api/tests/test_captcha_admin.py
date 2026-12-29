@@ -44,10 +44,15 @@ class CaptchaAdminTest(TestCase):
 
     def test_saves_single_configuration(self):
         self.mark_verified()
+        default = Captcha.current()
+        self.assertFalse(default.allow_comments)
+        self.assertFalse(default.allow_anonymous)
+
         self.assertEqual(self.client.post(self.url, {"mode": "none"}).status_code, 403)
         self.assertRedirects(
             self.post_settings(
                 {
+                    "allow_comments": "on",
                     "mode": "none",
                     "allow_anonymous": "",
                     "anonymous_mode": "none",
@@ -57,6 +62,7 @@ class CaptchaAdminTest(TestCase):
             self.url,
         )
         current = Captcha.objects.get()
+        self.assertTrue(current.allow_comments)
         self.assertEqual(current.mode, "none")
         self.assertFalse(current.allow_anonymous)
         self.assertEqual(current.anonymous_mode, "none")
@@ -65,6 +71,7 @@ class CaptchaAdminTest(TestCase):
         self.assertRedirects(
             self.post_settings(
                 {
+                    "allow_comments": "",
                     "mode": "pow",
                     "allow_anonymous": "on",
                     "anonymous_mode": "pow",
@@ -74,6 +81,7 @@ class CaptchaAdminTest(TestCase):
             self.url,
         )
         current.refresh_from_db()
+        self.assertFalse(current.allow_comments)
         self.assertEqual(current.mode, "pow")
         self.assertTrue(current.allow_anonymous)
         self.assertEqual(current.anonymous_mode, "pow")

@@ -184,9 +184,25 @@ class BrowserCommentTest(TestCase):
 
     def setUp(self):
         cache.clear()
+        Captcha.objects.update_or_create(
+            pk=1, defaults={"allow_comments": True, "mode": Captcha.Mode.POW}
+        )
         self.client, self.headers = self.make_client()
         self.enterContext(patch.object(CommentPoW, "CHALLENGE_DIFFICULTY", 8))
         self.notify = self.enterContext(patch("api.tasks.mail_admins_task.delay"))
+
+    def configure_captcha(self, **defaults):
+        Captcha.objects.update_or_create(
+            pk=1,
+            defaults={"allow_comments": True} | defaults,
+        )
+        return Captcha.objects.get(pk=1)
+
+    def assert_browser_error(self, response, status: int, code: str):
+        self.assertEqual(response.status_code, status)
+        payload = response.json()
+        self.assertEqual(payload["code"], code)
+        self.assertTrue(payload["message"])
 
     def make_client(self, authenticated=True):
         client = Client(enforce_csrf_checks=True)
@@ -237,11 +253,14 @@ class BrowserCommentTest(TestCase):
             "<p>&lt;em&gt;hello &amp; goodbye&lt;/em&gt;</p>\n",
         )
         self.assertGreaterEqual(comment.render_version, 1)
-        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, data), 409, "captcha_consumed"
+        )
         self.assertEqual(Comment.objects.count(), 1)
         self.notify.assert_not_called()
 
     def test_get_captcha_returns_effective_config_and_issues_csrf_without_session(self):
+        Captcha.objects.all().delete()
         anonymous = Client(enforce_csrf_checks=True)
         with (
             patch(
@@ -259,7 +278,8 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "pow",
                 "authenticated": False,
-                "allow_anonymous": True,
+                "allow_comments": False,
+                "allow_anonymous": False,
                 "turnstile_site_key": "",
             },
         )
@@ -277,13 +297,15 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "pow",
                 "authenticated": True,
-                "allow_anonymous": True,
+                "allow_comments": False,
+                "allow_anonymous": False,
                 "turnstile_site_key": "",
             },
         )
         self.assertIn("no-store", response["Cache-Control"])
 
         captcha = Captcha.objects.create(
+            allow_comments=True,
             mode=Captcha.Mode.NONE,
             allow_anonymous=False,
             anonymous_mode=Captcha.Mode.TURNSTILE,
@@ -295,6 +317,7 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "none",
                 "authenticated": True,
+                "allow_comments": True,
                 "allow_anonymous": False,
                 "turnstile_site_key": "",
             },
@@ -304,6 +327,7 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "turnstile",
                 "authenticated": False,
+                "allow_comments": True,
                 "allow_anonymous": False,
                 "turnstile_site_key": "site-key-123",
             },
@@ -317,6 +341,7 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "turnstile",
                 "authenticated": True,
+                "allow_comments": True,
                 "allow_anonymous": False,
                 "turnstile_site_key": "site-key-123",
             },
@@ -326,6 +351,7 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "pow",
                 "authenticated": False,
+                "allow_comments": True,
                 "allow_anonymous": False,
                 "turnstile_site_key": "",
             },
@@ -340,6 +366,7 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "pow",
                 "authenticated": False,
+                "allow_comments": True,
                 "allow_anonymous": False,
                 "turnstile_site_key": "",
             },
@@ -355,12 +382,60 @@ class BrowserCommentTest(TestCase):
             {
                 "mode": "pow",
                 "authenticated": False,
+                "allow_comments": True,
                 "allow_anonymous": False,
                 "turnstile_site_key": "",
             },
         )
         self.assertNotIn(OAUTH_IDENTITY_SESSION_KEY, stale_oauth_session.session)
         self.assertEqual(stale_oauth_session.session["unrelated"], "keep-me")
+
+    def test_comments_disabled_blocks_writes_while_keeping_reads_available(self):
+        existing = Comment.objects.create(
+            post=self.post, guest=self.guest, content="existing comment"
+        )
+        _, data = self.issue_proof()
+        Captcha.objects.all().delete()
+
+        anonymous = Client(enforce_csrf_checks=True)
+        captcha_response = anonymous.get(CAPTCHA_URL)
+        self.assertEqual(captcha_response.status_code, 200)
+        self.assertFalse(captcha_response.json()["allow_comments"])
+        anon_headers = {
+            "X-CSRFToken": captcha_response.cookies[settings.CSRF_COOKIE_NAME].value
+        }
+
+        read_response = anonymous.get(f"/api/comment/post/{self.post.pk}/all")
+        self.assertEqual(read_response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in read_response.json()["comments"]],
+            [existing.pk],
+        )
+
+        for client, headers in (
+            (self.client, self.headers),
+            (anonymous, anon_headers),
+        ):
+            self.assert_browser_error(
+                self.post_json(
+                    CHALLENGE_URL,
+                    {"post_id": self.post.pk},
+                    client=client,
+                    headers=headers,
+                ),
+                403,
+                "comments_disabled",
+            )
+            self.assert_browser_error(
+                self.post_json(SUBMIT_URL, data, client=client, headers=headers),
+                403,
+                "comments_disabled",
+            )
+
+        csrf_failure = self.post_json(SUBMIT_URL, data, headers={})
+        self.assertEqual(csrf_failure.status_code, 403)
+        self.assertNotIn("code", csrf_failure.json())
+        self.assertEqual(Comment.objects.count(), 1)
 
     def test_both_endpoints_enforce_csrf_for_both_visitors_without_creating_session(
         self,
@@ -465,7 +540,7 @@ class BrowserCommentTest(TestCase):
                     response = self.post_json(
                         url, body, client=anonymous, headers=anon_headers
                     )
-                self.assertEqual(response.status_code, 401)
+                self.assert_browser_error(response, 401, "not_authenticated")
                 self.assertNotIn(settings.SESSION_COOKIE_NAME, response.cookies)
                 save_session.assert_not_called()
                 asave_session.assert_not_called()
@@ -480,58 +555,64 @@ class BrowserCommentTest(TestCase):
 
         for _ in range(59):
             self.assertEqual(anonymous.get(CAPTCHA_URL).status_code, 200)
-        self.assertEqual(anonymous.get(CAPTCHA_URL).status_code, 429)
+        self.assert_browser_error(anonymous.get(CAPTCHA_URL), 429, "rate_limited")
         self.assertEqual(self.client.get(CAPTCHA_URL).status_code, 200)
 
         for _ in range(60):
-            self.assertEqual(
+            self.assert_browser_error(
                 self.post_json(
                     CHALLENGE_URL,
                     {"post_id": self.post.pk},
                     client=anonymous,
                     headers=anon_headers,
-                ).status_code,
+                ),
                 401,
+                "not_authenticated",
             )
-        self.assertEqual(
+        self.assert_browser_error(
             self.post_json(
                 CHALLENGE_URL,
                 {"post_id": self.post.pk},
                 client=anonymous,
                 headers=anon_headers,
-            ).status_code,
+            ),
             429,
+            "rate_limited",
         )
         self.assertEqual(
             self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code,
             200,
         )
 
-        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        self.configure_captcha(mode=Captcha.Mode.NONE)
         body = {"post_id": self.post.pk, "content": "hello"}
         for _ in range(60):
-            self.assertEqual(
+            self.assert_browser_error(
                 self.post_json(
                     SUBMIT_URL, body, client=anonymous, headers=anon_headers
-                ).status_code,
+                ),
                 401,
+                "not_authenticated",
             )
-        self.assertEqual(
-            self.post_json(
-                SUBMIT_URL, body, client=anonymous, headers=anon_headers
-            ).status_code,
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, body, client=anonymous, headers=anon_headers),
             429,
+            "rate_limited",
         )
         self.assertEqual(self.post_json(SUBMIT_URL, body).status_code, 201)
 
     def test_invalid_proofs_do_not_consume_challenge(self):
         challenge, data = self.issue_proof()
         other_session, headers = self.make_client()
-        self.assertEqual(
-            self.post_json(
-                SUBMIT_URL, data, client=other_session, headers=headers
-            ).status_code,
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, data, client=other_session, headers=headers),
             400,
+            "captcha_invalid",
+        )
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, {"post_id": self.post.pk, "content": "hello"}),
+            400,
+            "captcha_required",
         )
         invalid_nonce = next(
             nonce
@@ -540,15 +621,17 @@ class BrowserCommentTest(TestCase):
                 challenge["token"], nonce, challenge["difficulty"]
             )
         )
-        for change in (
-            {"post_id": self.post.pk + 1},
-            {"token": f"{challenge['token']}a"},
-            {"nonce": invalid_nonce},
-            {"content": "  "},
+        for change, expected_code in (
+            ({"post_id": self.post.pk + 1}, "captcha_invalid"),
+            ({"token": f"{challenge['token']}a"}, "captcha_invalid"),
+            ({"nonce": invalid_nonce}, "captcha_invalid"),
+            ({"content": "  "}, "invalid_content"),
         ):
             with self.subTest(change=change):
-                self.assertEqual(
-                    self.post_json(SUBMIT_URL, data | change).status_code, 400
+                self.assert_browser_error(
+                    self.post_json(SUBMIT_URL, data | change),
+                    400,
+                    expected_code,
                 )
         self.assertEqual(
             self.post_json(SUBMIT_URL, data | {"nonce": 2**32}).status_code, 422
@@ -560,32 +643,41 @@ class BrowserCommentTest(TestCase):
         challenge, data = self.issue_proof()
         with patch("api.services.comment_pow.time") as clock:
             clock.time.return_value = challenge["expires_at"]
-            self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 400)
+            self.assert_browser_error(
+                self.post_json(SUBMIT_URL, data), 400, "captcha_invalid"
+            )
         self.assertFalse(Comment.objects.exists())
 
     def test_comments_require_published_post_at_issue_and_submit(self):
         _, data = self.issue_proof()
         Post.objects.filter(pk=self.post.pk).update(status="draft")
-        self.assertEqual(
-            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code, 404
+        self.assert_browser_error(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}),
+            404,
+            "post_not_found",
         )
-        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 404)
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, data), 404, "post_not_found"
+        )
         self.assertFalse(Comment.objects.exists())
 
     def test_admin_setting_can_disable_challenges(self):
-        Captcha.objects.create(mode=Captcha.Mode.NONE)
-        self.assertEqual(
-            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code, 404
+        self.configure_captcha(mode=Captcha.Mode.NONE)
+        self.assert_browser_error(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}),
+            404,
+            "pow_disabled",
         )
         data = {"post_id": self.post.pk, "content": "hello"}
         self.assertEqual(self.post_json(SUBMIT_URL, data, headers={}).status_code, 403)
         self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 201)
 
     def test_turnstile_mode_verifies_hostname_action_and_replay(self):
-        captcha = Captcha.objects.create(
+        captcha = self.configure_captcha(
             mode=Captcha.Mode.TURNSTILE,
             turnstile_site_key="test-site-key",
             turnstile_hostnames="blog.example.com",
+            turnstile_secret="",
         )
         pow_data = {
             "post_id": self.post.pk,
@@ -593,23 +685,32 @@ class BrowserCommentTest(TestCase):
             "token": "test-pow",
             "nonce": 1,
         }
-        self.assertEqual(self.post_json(SUBMIT_URL, pow_data).status_code, 400)
-        self.assertEqual(
-            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}).status_code, 404
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, pow_data), 400, "captcha_invalid"
+        )
+        self.assert_browser_error(
+            self.post_json(CHALLENGE_URL, {"post_id": self.post.pk}),
+            404,
+            "pow_disabled",
         )
         data = {
             "post_id": self.post.pk,
             "content": "hello",
             "token": "test-token",
         }
-        self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 503)
+        self.assert_browser_error(
+            self.post_json(SUBMIT_URL, data), 503, "captcha_unavailable"
+        )
         captcha.turnstile_secret = "test-widget-secret"
         captcha.save(update_fields=["turnstile_secret"])
         with patch("api.services.turnstile.httpx2.AsyncClient") as mock_client:
-            self.assertEqual(self.post_json(SUBMIT_URL, pow_data).status_code, 400)
-            self.assertEqual(
-                self.post_json(SUBMIT_URL, data | {"token": "   "}).status_code,
+            self.assert_browser_error(
+                self.post_json(SUBMIT_URL, pow_data), 400, "captcha_invalid"
+            )
+            self.assert_browser_error(
+                self.post_json(SUBMIT_URL, data | {"token": "   "}),
                 400,
+                "captcha_required",
             )
             mock_client.assert_not_called()
         siteverify = {
@@ -634,30 +735,41 @@ class BrowserCommentTest(TestCase):
                 transport=httpx2.MockTransport(siteverify_response)
             )
 
-        for result, expected in (
+        for result, expected_status, expected_code in (
             (
                 httpx2.Response(
                     200, json=siteverify | {"hostname": "other.example.com"}
                 ),
                 400,
+                "captcha_invalid",
             ),
-            (httpx2.Response(200, json=siteverify | {"action": "login"}), 400),
-            (httpx2.Response(503), 503),
-            (httpx2.Response(200, json=siteverify), 201),
+            (
+                httpx2.Response(200, json=siteverify | {"action": "login"}),
+                400,
+                "captcha_invalid",
+            ),
+            (httpx2.Response(503), 503, "captcha_unavailable"),
+            (httpx2.Response(200, json=siteverify), 201, None),
         ):
             with patch(
                 "api.services.turnstile.httpx2.AsyncClient",
                 return_value=fake_client(result),
             ):
-                self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, expected)
+                response = self.post_json(SUBMIT_URL, data)
+                if expected_code is None:
+                    self.assertEqual(response.status_code, expected_status)
+                else:
+                    self.assert_browser_error(response, expected_status, expected_code)
 
         with patch("api.services.turnstile.httpx2.AsyncClient") as mock_client:
-            self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 409)
+            self.assert_browser_error(
+                self.post_json(SUBMIT_URL, data), 409, "captcha_consumed"
+            )
             mock_client.assert_not_called()
         self.assertEqual(Comment.objects.count(), 1)
 
     def test_submit_rate_limit_is_shared_by_sessions_for_the_same_guest(self):
-        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        self.configure_captcha(mode=Captcha.Mode.NONE)
         data = {"post_id": self.post.pk, "content": "hello"}
         for _ in range(10):
             self.assertEqual(self.post_json(SUBMIT_URL, data).status_code, 201)
@@ -668,7 +780,7 @@ class BrowserCommentTest(TestCase):
             client=other_session,
             headers=headers,
         )
-        self.assertEqual(response.status_code, 429)
+        self.assert_browser_error(response, 429, "rate_limited")
 
     def test_challenge_rate_limit_is_shared_by_sessions_for_the_same_guest(self):
         for _ in range(10):
@@ -683,10 +795,10 @@ class BrowserCommentTest(TestCase):
             client=other_session,
             headers=headers,
         )
-        self.assertEqual(response.status_code, 429)
+        self.assert_browser_error(response, 429, "rate_limited")
 
     def test_browser_comment_reply_flattens_and_validates_target(self):
-        Captcha.objects.create(mode=Captcha.Mode.NONE)
+        self.configure_captcha(mode=Captcha.Mode.NONE)
         other_post = Post.objects.create(
             title="Other", content="Other", slug="other-pow-post", status="published"
         )
@@ -723,7 +835,7 @@ class BrowserCommentTest(TestCase):
                         "reply_to_id": bad_target,
                     },
                 )
-                self.assertEqual(response.status_code, 404)
+                self.assert_browser_error(response, 404, "reply_target_not_found")
 
         first = self.post_json(
             SUBMIT_URL,
@@ -775,7 +887,7 @@ class BrowserCommentTest(TestCase):
                     response = self.post_json(
                         SUBMIT_URL, data | {"reply_to_id": reply.pk}
                     )
-                self.assertEqual(response.status_code, 404)
+                self.assert_browser_error(response, 404, "reply_target_not_found")
                 self.assertFalse(Comment.objects.filter(reply_to_id=reply.pk).exists())
 
     def test_deleted_root_losing_last_visible_reply_during_captcha(self):
@@ -795,7 +907,7 @@ class BrowserCommentTest(TestCase):
         _, data = self.issue_proof()
         with patch.object(CommentPoW, "consume_challenge", side_effect=hide_reply):
             response = self.post_json(SUBMIT_URL, data | {"reply_to_id": root.pk})
-        self.assertEqual(response.status_code, 404)
+        self.assert_browser_error(response, 404, "reply_target_not_found")
         self.assertFalse(root.replies.filter(status=Comment.Status.PUBLISHED).exists())
 
     def test_invalid_reply_target_does_not_consume_pow_challenge(self):
@@ -803,7 +915,7 @@ class BrowserCommentTest(TestCase):
         _, data = self.issue_proof()
 
         not_found = self.post_json(SUBMIT_URL, data | {"reply_to_id": 999999})
-        self.assertEqual(not_found.status_code, 404)
+        self.assert_browser_error(not_found, 404, "reply_target_not_found")
 
         created = self.post_json(SUBMIT_URL, data | {"reply_to_id": root.pk})
         self.assertEqual(created.status_code, 201)

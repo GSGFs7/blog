@@ -10,9 +10,10 @@ class Captcha(models.Model):
         TURNSTILE = "turnstile", "Cloudflare Turnstile"
 
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    allow_comments = models.BooleanField(default=False)
     mode = models.CharField(max_length=9, choices=Mode.choices, default=Mode.POW)
 
-    allow_anonymous = models.BooleanField(default=True)
+    allow_anonymous = models.BooleanField(default=False)
     anonymous_mode = models.CharField(
         max_length=9, choices=Mode.choices, default=Mode.POW
     )

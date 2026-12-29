@@ -75,7 +75,9 @@ class CommentMarkdownTest(TestCase):
 
     def setUp(self):
         cache.clear()
-        Captcha.objects.update_or_create(pk=1, defaults={"mode": Captcha.Mode.NONE})
+        Captcha.objects.update_or_create(
+            pk=1, defaults={"allow_comments": True, "mode": Captcha.Mode.NONE}
+        )
 
     def _browser_client(self):
         client = Client(enforce_csrf_checks=True)
@@ -378,6 +380,7 @@ class CommentMarkdownTest(TestCase):
                     headers=headers,
                 )
                 self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["code"], "invalid_content")
                 response = self.client.post(
                     "/api/comment/new",
                     {**data, "provider_key": "md-provider", "user_id": "md-user-1"},
@@ -421,6 +424,7 @@ class CommentMarkdownTest(TestCase):
                     headers=headers,
                 )
         self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["code"], "renderer_unavailable")
         self.assertEqual(Comment.objects.count(), before_count)
 
         # Browser too complex -> 400, no partial save
@@ -436,6 +440,7 @@ class CommentMarkdownTest(TestCase):
                 headers=headers,
             )
         self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["code"], "content_too_complex")
         self.assertEqual(Comment.objects.count(), before_count)
 
         # API Client normal markdown

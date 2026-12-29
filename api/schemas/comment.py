@@ -9,7 +9,7 @@ from pydantic import Field
 
 from api.markdown import CommentMarkdown
 
-from .base import PaginationSchema
+from .base import MessageSchema, PaginationSchema
 
 
 def _published_reply_target(obj):
@@ -132,9 +132,31 @@ class CommentChallengeResponse(Schema):
     expires_at: int
 
 
+BrowserCommentErrorCode = Literal[
+    "not_authenticated",
+    "comments_disabled",
+    "rate_limited",
+    "pow_disabled",
+    "post_not_found",
+    "reply_target_not_found",
+    "captcha_required",
+    "captcha_invalid",
+    "captcha_consumed",
+    "invalid_content",
+    "content_too_complex",
+    "captcha_unavailable",
+    "renderer_unavailable",
+]
+
+
+class BrowserCommentErrorSchema(MessageSchema):
+    code: BrowserCommentErrorCode
+
+
 class CommentCaptchaResponse(Schema):
     mode: Literal["none", "pow", "turnstile"]
     authenticated: bool
+    allow_comments: bool
     allow_anonymous: bool
     turnstile_site_key: str = ""
 

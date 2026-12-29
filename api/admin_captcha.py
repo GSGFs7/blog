@@ -17,6 +17,7 @@ class CaptchaForm(forms.ModelForm):
     class Meta:
         model = Captcha
         fields = (
+            "allow_comments",
             "mode",
             "allow_anonymous",
             "anonymous_mode",

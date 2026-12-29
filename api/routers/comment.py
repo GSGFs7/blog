@@ -21,6 +21,8 @@ from api.schemas import (
     NewCommentSchema,
 )
 from api.schemas.comment import (
+    BrowserCommentErrorCode,
+    BrowserCommentErrorSchema,
     BrowserCommentRequest,
     CommentCaptchaResponse,
     CommentChallengeRequest,
@@ -73,6 +75,10 @@ def _visible_comments_for_response():
     )
 
 
+def _browser_error(status: int, code: BrowserCommentErrorCode, message: str) -> Status:
+    return Status(status, {"code": code, "message": message})
+
+
 async def _resolve_reply_target(
     post_id: int, reply_to_id: int | None
 ) -> tuple[int | None, int | None, Status | None]:
@@ -86,7 +92,11 @@ async def _resolve_reply_target(
         .afirst()
     )
     if target is None:
-        return None, None, Status(404, {"message": "Reply target not found"})
+        return (
+            None,
+            None,
+            _browser_error(404, "reply_target_not_found", "Reply target not found"),
+        )
 
     root_id = target.root_id if target.root_id is not None else target.pk
     return root_id, target.pk, None
@@ -117,7 +127,7 @@ def _lock_visible_reply_target(comment: Comment) -> bool:
 @transaction.atomic
 def _create_comment(comment: Comment, success_status: int) -> Status:
     if comment.reply_to_id is not None and not _lock_visible_reply_target(comment):
-        return Status(404, {"message": "Reply target not found"})
+        return _browser_error(404, "reply_target_not_found", "Reply target not found")
     comment.save(force_insert=True)
     return Status(success_status, {"id": comment.pk})
 
@@ -158,7 +168,7 @@ async def _is_browser_ip_rate_limited(
 
 @router.get(
     "/browser/captcha",
-    response={200: CommentCaptchaResponse, 429: MessageSchema},
+    response={200: CommentCaptchaResponse, 429: BrowserCommentErrorSchema},
 )
 async def browser_comment_captcha(request: HttpRequest):
     identity, _ = await _request_oauth_identity(request)
@@ -168,7 +178,7 @@ async def browser_comment_captcha(request: HttpRequest):
         "comment_captcha_ip",
         authenticated=authenticated,
     ):
-        return Status(429, {"message": "Too many request"})
+        return _browser_error(429, "rate_limited", "Too many requests")
 
     csrf.get_token(request)
     captcha = await Captcha.acurrent()
@@ -176,6 +186,7 @@ async def browser_comment_captcha(request: HttpRequest):
     return {
         "mode": mode,
         "authenticated": authenticated,
+        "allow_comments": captcha.allow_comments,
         "allow_anonymous": captcha.allow_anonymous,
         "turnstile_site_key": (
             captcha.turnstile_site_key if mode == Captcha.Mode.TURNSTILE else ""
@@ -188,10 +199,10 @@ async def browser_comment_captcha(request: HttpRequest):
     auth=browser_csrf,
     response={
         200: CommentChallengeResponse,
-        401: MessageSchema,
-        403: MessageSchema,
-        404: MessageSchema,
-        429: MessageSchema,
+        401: BrowserCommentErrorSchema,
+        403: BrowserCommentErrorSchema,
+        404: BrowserCommentErrorSchema,
+        429: BrowserCommentErrorSchema,
     },
 )
 async def browser_comment_challenge(
@@ -205,13 +216,15 @@ async def browser_comment_challenge(
         "comment_challenge_ip",
         authenticated=authenticated,
     ):
-        return Status(429, {"message": "Too many request"})
-    if not authenticated:
-        return Status(401, {"message": "Not authenticated"})
+        return _browser_error(429, "rate_limited", "Too many requests")
 
     captcha = await Captcha.acurrent()
+    if not captcha.allow_comments:
+        return _browser_error(403, "comments_disabled", "Comments are disabled")
+    if not authenticated:
+        return _browser_error(401, "not_authenticated", "Not authenticated")
     if captcha.mode != Captcha.Mode.POW:
-        return Status(404, {"message": "Proof of work is disabled"})
+        return _browser_error(404, "pow_disabled", "Proof of work is disabled")
 
     if await ais_rate_limited(
         "comment_challenge_guest",
@@ -219,13 +232,13 @@ async def browser_comment_challenge(
         max_requests=10,
         window=60,
     ):
-        return Status(429, {"message": "Too many requests"})
+        return _browser_error(429, "rate_limited", "Too many requests")
 
     if not await Post.objects.filter(
         pk=body.post_id,
         status="published",
     ).aexists():
-        return Status(404, {"message": "Post not found"})
+        return _browser_error(404, "post_not_found", "Post not found")
 
     token, difficulty, expires_at = CommentPoW.issue_challenge(
         CommentPoW.session_subject(session_key), body.post_id
@@ -240,27 +253,37 @@ def _prepare_captcha(
 ) -> tuple[tuple[str, int, int] | None, Status | None]:
     if captcha.mode == Captcha.Mode.POW:
         if body.token is None or body.nonce is None:
-            return None, Status(400, {"message": "Proof of work is required"})
+            return None, _browser_error(
+                400, "captcha_required", "Proof of work is required"
+            )
         if len(body.token) > 512:
-            return None, Status(
-                400, {"message": "Invalid or expired comment challenge"}
+            return None, _browser_error(
+                400, "captcha_invalid", "Invalid or expired comment challenge"
             )
         proof = CommentPoW.verify_challenge(
             body.token, body.nonce, subject, body.post_id
         )
         if proof is None:
-            return None, Status(
-                400, {"message": "Invalid or expired comment challenge"}
+            return None, _browser_error(
+                400, "captcha_invalid", "Invalid or expired comment challenge"
             )
         return proof, None
     elif captcha.mode == Captcha.Mode.TURNSTILE:
-        if body.nonce is not None or not (body.token or "").strip():
-            return None, Status(400, {"message": "A Turnstile token is required"})
+        if not (body.token or "").strip():
+            return None, _browser_error(
+                400, "captcha_required", "A Turnstile token is required"
+            )
+        if body.nonce is not None:
+            return None, _browser_error(
+                400, "captcha_invalid", "Invalid Turnstile token"
+            )
         return None, None
     elif captcha.mode == Captcha.Mode.NONE:
         return None, None
 
-    return None, Status(503, {"message": "Captcha temporarily unavailable"})
+    return None, _browser_error(
+        503, "captcha_unavailable", "Captcha temporarily unavailable"
+    )
 
 
 async def _complete_captcha(
@@ -273,13 +296,17 @@ async def _complete_captcha(
     if proof is not None:
         challenge_id, expires_at, _ = proof
         if not await CommentPoW.consume_challenge(challenge_id, expires_at):
-            return Status(409, {"message": "Comment challenge no longer available"})
+            return _browser_error(
+                409, "captcha_consumed", "Comment challenge no longer available"
+            )
         return None
 
     if captcha.mode == Captcha.Mode.TURNSTILE:
         turnstile_token = (body.token or "").strip()
         if await Turnstile.is_consumed(turnstile_token):
-            return Status(409, {"message": "Turnstile token already used"})
+            return _browser_error(
+                409, "captcha_consumed", "Turnstile token already used"
+            )
 
         try:
             valid = await Turnstile.verify(
@@ -289,12 +316,16 @@ async def _complete_captcha(
                 remoteip=remoteip,
             )
         except TurnstileUnavailable:
-            return Status(503, {"message": "Captcha temporarily unavailable"})
+            return _browser_error(
+                503, "captcha_unavailable", "Captcha temporarily unavailable"
+            )
 
         if not valid:
-            return Status(400, {"message": "Invalid Turnstile token"})
+            return _browser_error(400, "captcha_invalid", "Invalid Turnstile token")
         if not await Turnstile.consume(turnstile_token):
-            return Status(409, {"message": "Turnstile token already used"})
+            return _browser_error(
+                409, "captcha_consumed", "Turnstile token already used"
+            )
 
     return None
 
@@ -304,13 +335,13 @@ async def _complete_captcha(
     auth=browser_csrf,
     response={
         201: IdSchema,
-        400: MessageSchema,
-        401: MessageSchema,
-        403: MessageSchema,
-        404: MessageSchema,
-        409: MessageSchema,
-        429: MessageSchema,
-        503: MessageSchema,
+        400: BrowserCommentErrorSchema,
+        401: BrowserCommentErrorSchema,
+        403: BrowserCommentErrorSchema,
+        404: BrowserCommentErrorSchema,
+        409: BrowserCommentErrorSchema,
+        429: BrowserCommentErrorSchema,
+        503: BrowserCommentErrorSchema,
     },
 )
 async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
@@ -319,9 +350,13 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     if await _is_browser_ip_rate_limited(
         request, "comment_submit_ip", authenticated=authenticated
     ):
-        return Status(429, {"message": "Too many request"})
+        return _browser_error(429, "rate_limited", "Too many requests")
+
+    captcha = await Captcha.acurrent()
+    if not captcha.allow_comments:
+        return _browser_error(403, "comments_disabled", "Comments are disabled")
     if not authenticated:
-        return Status(401, {"message": "Not authenticated"})
+        return _browser_error(401, "not_authenticated", "Not authenticated")
 
     if await ais_rate_limited(
         "comment_submit_guest",
@@ -329,13 +364,12 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
         max_requests=10,
         window=60,
     ):
-        return Status(429, {"message": "Too many requests"})
+        return _browser_error(429, "rate_limited", "Too many requests")
 
     content = body.content.strip()
     if not content or "\x00" in content:
-        return Status(400, {"message": "Invalid comment content"})
+        return _browser_error(400, "invalid_content", "Invalid comment content")
 
-    captcha = await Captcha.acurrent()
     proof, error = _prepare_captcha(
         captcha, body, CommentPoW.session_subject(session_key)
     )
@@ -347,7 +381,7 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
         status="published",
     ).afirst()
     if post is None:
-        return Status(404, {"message": "Post not found"})
+        return _browser_error(404, "post_not_found", "Post not found")
 
     root_id, reply_to_id, error = await _resolve_reply_target(post.pk, body.reply_to_id)
     if error is not None:
@@ -365,13 +399,17 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     try:
         comment_html = await CommentMarkdown.arender(content)
     except CommentTooComplexError:
-        return Status(400, {"message": "Comment content is too complex"})
+        return _browser_error(
+            400, "content_too_complex", "Comment content is too complex"
+        )
     except CommentRenderError:
         logger.exception("Failed to render browser comment markdown")
-        return Status(503, {"message": "Comment renderer temporarily unavailable"})
+        return _browser_error(
+            503, "renderer_unavailable", "Comment renderer temporarily unavailable"
+        )
 
     if not comment_html:
-        return Status(400, {"message": "Invalid comment content"})
+        return _browser_error(400, "invalid_content", "Invalid comment content")
 
     comment = Comment(
         content=content,
