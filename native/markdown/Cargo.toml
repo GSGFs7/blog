@@ -17,7 +17,7 @@ html5ever = "0.40"
 lol_html = "3.0"
 markdown-it-rs = { path = "upstream", default-features = false, features = [
     "linkify",
-    "syntect",
+    "limn",
     "katex",
 ] }
 pyo3 = "0.30"

@@ -7,7 +7,24 @@ use ammonia::{Builder, UrlRelative, UrlRelativeEvaluate};
 use super::links::{EXTERNAL_LINK_REL, is_safe_relative_href, parse_http_url};
 use super::{code, images};
 
-const MAX_SYNTECT_CLASS_SUFFIX_LEN: usize = 64;
+const LIMN_CLASSES: &[&str] = &[
+    "limn-kwd",
+    "limn-type",
+    "limn-const",
+    "limn-num",
+    "limn-str",
+    "limn-esc",
+    "limn-cmnt",
+    "limn-func",
+    "limn-var",
+    "limn-prop",
+    "limn-oper",
+    "limn-punct",
+    "limn-section",
+    "limn-ins",
+    "limn-del",
+    "limn-err",
+];
 const COMMENT_TAGS: &[&str] = &[
     "p",
     "br",
@@ -101,13 +118,12 @@ fn filter_comment_attribute<'a>(
         }
         ("details", "class") => filter_class_list(value, |token| token == "spoiler"),
         ("span", "class") => filter_class_list(value, |token| {
-            token == "heimu" || is_valid_syntect_class(token)
+            token == "heimu" || LIMN_CLASSES.contains(&token)
         }),
         ("code", "class") => filter_class_list(value, |token| {
-            token == "syntect-code"
-                || token
-                    .strip_prefix("language-")
-                    .is_some_and(code::valid_language_token)
+            token
+                .strip_prefix("language-")
+                .is_some_and(code::valid_language_token)
         }),
         _ => None,
     }
@@ -122,15 +138,4 @@ fn filter_class_list<'a>(value: &'a str, predicate: impl Fn(&str) -> bool) -> Op
     } else {
         Some(Cow::Owned(tokens.join(" ")))
     }
-}
-
-fn is_valid_syntect_class(token: &str) -> bool {
-    let Some(suffix) = token.strip_prefix("syntect-") else {
-        return false;
-    };
-    !suffix.is_empty()
-        && suffix.len() <= MAX_SYNTECT_CLASS_SUFFIX_LEN
-        && suffix
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }

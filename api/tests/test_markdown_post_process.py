@@ -401,11 +401,11 @@ aGVsbG8K
         self.assertIn('data-language="zsh"', html)
         self.assertRegex(
             html,
-            r'class="[^"]*syntect-function[^"]*">echo</span>',
+            r'class="[^"]*limn-func[^"]*">echo</span>',
         )
         self.assertRegex(
             html,
-            r'class="[^"]*syntect-function[^"]*">base64</span>',
+            r'class="[^"]*limn-func[^"]*">base64</span>',
         )
 
     def test_non_terminal_div_style_is_removed(self):

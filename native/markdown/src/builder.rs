@@ -1,14 +1,18 @@
 use markdown_it::MarkdownIt;
 use markdown_it::plugins::directives::DirectiveKind;
+use markdown_it::plugins::extra::limn;
 
 use crate::spoiler::render_spoiler;
 use crate::terminal::render_terminal;
 
 pub(crate) fn build() -> MarkdownIt {
     let mut inner = build_common();
-    markdown_it::plugins::extra::syntect::add(&mut inner);
-    markdown_it::plugins::extra::syntect::set_to_classed(&mut inner);
+    add_highlighting(&mut inner);
     inner
+}
+
+pub(crate) fn add_highlighting(md: &mut MarkdownIt) {
+    limn::add_with_options(md, limn::Options::new().with_style(limn::Style::Classes));
 }
 
 pub(crate) fn build_text() -> MarkdownIt {

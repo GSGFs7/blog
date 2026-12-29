@@ -1,10 +1,9 @@
 use markdown_it::MarkdownIt;
 use markdown_it::common::utils::unescape_all;
+use markdown_it::document::Node;
 use markdown_it::document::edit::EditBatch;
-use markdown_it::document::{Node, NodeId};
 use markdown_it::parser::core::{CoreRule, CoreState};
 use markdown_it::plugins::cmark::block::fence::CodeFence;
-use markdown_it::plugins::extra::syntect::SyntectSnippet;
 use markdown_it::render::{NodeRenderer, RenderContext, Writer, escape_html};
 
 pub(super) const MAX_HIGHLIGHT_BLOCKS: usize = 8;
@@ -19,23 +18,15 @@ pub(super) fn add(md: &mut MarkdownIt) {
     md.add_renderer::<PlainCodeBlock, _>("text", PlainCodeBlockTextRenderer);
 
     md.add_rule_instance(CommentCodeBudgetRule)
-        .after_named("inline")
-        .before_named("syntect");
-    markdown_it::plugins::extra::syntect::add(md);
-    markdown_it::plugins::extra::syntect::set_to_classed(md);
+        .after_named("inline");
+    crate::builder::add_highlighting(md);
 }
 
 pub(super) fn source(node: &Node) -> Option<&str> {
     if let Some(block) = node.cast::<PlainCodeBlock>() {
         return Some(&block.content);
     }
-    if node.is::<SyntectSnippet>() {
-        return node
-            .ext()
-            .get::<CodeSourceText>()
-            .map(|source| source.0.as_str());
-    }
-    None
+    node.cast::<CodeFence>().map(CodeFence::as_str)
 }
 
 #[derive(Debug)]
@@ -84,9 +75,6 @@ impl NodeRenderer<PlainCodeBlock> for PlainCodeBlockTextRenderer {
     }
 }
 
-#[derive(Debug, Clone)]
-struct CodeSourceText(String);
-
 struct CommentCodeBudgetRule;
 
 impl CoreRule for CommentCodeBudgetRule {
@@ -97,7 +85,6 @@ impl CoreRule for CommentCodeBudgetRule {
         let mut edits = EditBatch::new();
         let mut highlighted_blocks = 0usize;
         let mut highlighted_bytes = 0usize;
-        let mut preserved_sources: Vec<(NodeId, String)> = Vec::new();
 
         for node in document.subtree(document.root()) {
             let Some(fence) = node.cast::<CodeFence>() else {
@@ -116,7 +103,6 @@ impl CoreRule for CommentCodeBudgetRule {
                 let lang = language.expect("checked above");
                 highlighted_blocks += 1;
                 highlighted_bytes += content.len();
-                preserved_sources.push((node.id(), content.clone()));
                 edits.replace_value(
                     node.id(),
                     CodeFence::new(lang, fence.marker, fence.marker_len, content),
@@ -127,12 +113,6 @@ impl CoreRule for CommentCodeBudgetRule {
         }
 
         edits.commit(document);
-        for (node_id, content) in preserved_sources {
-            document
-                .node_mut(node_id)
-                .ext_mut()
-                .insert(CodeSourceText(content));
-        }
     }
 }
 

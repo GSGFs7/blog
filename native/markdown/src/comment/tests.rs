@@ -54,8 +54,8 @@ fn renders_supported_comment_syntax() {
         "<ul>",
         "<li>列表一</li>",
         "<ol start=\"3\">",
-        "<pre><code class=\"syntect-code language-rust\">",
-        "<span class=\"syntect-line\">",
+        "<pre><code class=\"language-rust\">",
+        "<span class=\"limn-kwd\">",
         "<details class=\"spoiler\"><summary>折叠标题</summary>",
         "<strong>文本</strong>",
     ] {
@@ -239,9 +239,9 @@ fn sanitizer_strips_disallowed_tags_attributes_and_classes() {
         "<svg onload=\"alert(1)\"><path d=\"M0 0\"></path></svg>",
         "<form action=\"/x\"><input type=\"text\"></form>",
         "<iframe src=\"https://evil.com\"></iframe>",
-        "<span class=\"heimu evil syntect-keyword syntect-BAD\" style=\"color:red\" data-x=\"1\">ok</span>",
+        "<span class=\"heimu evil limn-kwd limn-unknown\" style=\"color:red\" data-x=\"1\">ok</span>",
         "<details class=\"spoiler evil\" open><summary id=\"s\">t</summary><p class=\"x\">b</p></details>",
-        "<code class=\"syntect-code language-rust evil\">c</code>",
+        "<code class=\"language-rust evil\">c</code>",
         "<a href=\"//evil.com\" rel=\"evil\" target=\"_blank\" onclick=\"x\">bad</a>",
         "<a href=\"/ok\" rel=\"nofollow ugc noopener noreferrer\" title=\"t\">good</a>",
     );
@@ -264,14 +264,14 @@ fn sanitizer_strips_disallowed_tags_attributes_and_classes() {
         "<details class=\"spoiler\" open",
         "<details open",
         "evil",
-        "syntect-BAD",
+        "limn-unknown",
         "//evil.com",
     ] {
         assert!(!cleaned.contains(forbidden), "{forbidden}: {cleaned}");
     }
-    assert!(cleaned.contains("<span class=\"heimu syntect-keyword\">ok</span>"));
+    assert!(cleaned.contains("<span class=\"heimu limn-kwd\">ok</span>"));
     assert!(cleaned.contains("<details class=\"spoiler\"><summary>t</summary><p>b</p></details>"));
-    assert!(cleaned.contains("<code class=\"syntect-code language-rust\">c</code>"));
+    assert!(cleaned.contains("<code class=\"language-rust\">c</code>"));
     assert!(cleaned.contains("<a href=\"/ok\" rel=\"nofollow ugc noopener noreferrer\">good</a>"));
 }
 
@@ -284,7 +284,7 @@ fn enforces_nesting_highlight_budget_and_output_size_limits() {
     let huge_line_spec = "```rust {1-999999999}\nfn main() {}\n```";
     let (_, spec_res) = render_comment(huge_line_spec, &[]).unwrap();
     assert!(spec_res.contains("language-rust"));
-    assert!(!spec_res.contains("syntect-line-highlighted"));
+    assert!(spec_res.contains("limn-kwd"));
 
     let mut many_blocks = String::new();
     for i in 0..12 {
@@ -292,14 +292,14 @@ fn enforces_nesting_highlight_budget_and_output_size_limits() {
     }
     let (_, blocks_res) = render_comment(&many_blocks, &[]).unwrap();
     assert_eq!(
-        blocks_res.matches("syntect-code").count(),
+        blocks_res.matches("language-rust\"><span").count(),
         MAX_HIGHLIGHT_BLOCKS
     );
     assert_eq!(blocks_res.matches("language-rust").count(), 12);
 
     let long_line = format!("```rust\nlet s = \"{}\";\n```", "a".repeat(600));
     let (_, long_line_res) = render_comment(&long_line, &[]).unwrap();
-    assert!(!long_line_res.contains("syntect-code"));
+    assert!(!long_line_res.contains("limn-"));
     assert!(long_line_res.contains("<pre><code class=\"language-rust\">"));
 
     let total_budget_src = format!(
@@ -309,7 +309,7 @@ fn enforces_nesting_highlight_budget_and_output_size_limits() {
         "let some_variable_c = 1234567890_u64;\n".repeat(45),
     );
     let (_, total_budget_res) = render_comment(&total_budget_src, &[]).unwrap();
-    assert_eq!(total_budget_res.matches("syntect-code").count(), 2);
+    assert_eq!(total_budget_res.matches("language-rust\"><span").count(), 2);
     assert_eq!(total_budget_res.matches("language-rust").count(), 3);
 
     let mut nested_spoilers = String::new();

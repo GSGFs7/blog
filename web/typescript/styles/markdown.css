@@ -620,7 +620,8 @@
     vertical-align: middle;
   }
 
-  /* Syntect Syntax Highlighting Colors */
+  /* Limn and legacy Syntect syntax highlighting */
+  .limn-cmnt,
   .syntect-comment {
     color: var(--syn-comment);
   }
@@ -628,6 +629,8 @@
     /* Ensure comment color wins over punctuation if both are present */
     color: var(--syn-comment);
   }
+  .limn-kwd,
+  .limn-oper,
   .syntect-keyword,
   .syntect-storage {
     color: var(--syn-keyword);
@@ -636,9 +639,14 @@
     /* Solving the problem of connected text spanning span tags */
     font-variant-ligatures: no-contextual;
   }
+  .limn-str,
+  .limn-esc,
   .syntect-string {
     color: var(--syn-string);
   }
+  .limn-func,
+  .limn-type,
+  .limn-section,
   .syntect-entity.syntect-name.syntect-function {
     color: var(--syn-function);
   }
@@ -666,6 +674,8 @@
   .syntect-macro {
     color: var(--syn-function);
   }
+  .limn-const,
+  .limn-num,
   .syntect-constant {
     color: var(--syn-constant);
   }
@@ -688,9 +698,14 @@
   .syntect-meta.syntect-mapping.syntect-key > .syntect-string {
     color: var(--syn-entity);
   }
+  .limn-var {
+    color: inherit;
+  }
+  .limn-prop,
   .syntect-variable {
     color: var(--syn-variable);
   }
+  .limn-punct,
   .syntect-punctuation {
     color: var(--syn-punctuation);
   }
@@ -712,10 +727,13 @@
     color: var(--syn-constant);
     text-decoration: underline;
   }
+  .limn-ins,
   .syntect-markup.syntect-inserted,
   .syntect-punctuation.syntect-inserted {
     color: var(--syn-entity);
   }
+  .limn-del,
+  .limn-err,
   .syntect-markup.syntect-deleted,
   .syntect-punctuation.syntect-deleted {
     color: var(--syn-keyword);
