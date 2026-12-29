@@ -45,5 +45,6 @@ COPY --chown=user:user . .
 RUN env DATABASE_ENGINE=sqlite3 \
         DJANGO_SECRET_KEY=build-only \
         FERNET_KEY=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE= \
+        COMMENT_IP_HASH_KEY=build-only \
         pnpm run build:all && \
     rm -rf /app/node_modules

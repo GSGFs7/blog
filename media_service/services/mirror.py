@@ -21,13 +21,13 @@ from PIL import Image as PILImage
 from PIL import ImageOps, ImageSequence
 
 from core.hash import calculate_blake3_hash
+from core.ip import IPAddress, normalize_ip
 from core.r2 import RateLimited, StorageUnavailable
 from media_service.color import is_rgb_icc_profile, prepare_rgb_image_for_encoding
 from media_service.constants import allowed_pil_formats
 from media_service.inspection import inspect_image
 from media_service.models import MirroredImage
 
-IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 HostResolver = Callable[[str, int], list[IPAddress]]
 
 __all__ = [
@@ -40,9 +40,6 @@ __all__ = [
     "MirrorProfile",
 ]
 
-# RFC 6052
-_NAT64_WELL_KNOWN_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
-_IPV4_TRANSLATED_NETWORK = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _CHECKSUM_PATH_RE = re.compile(r"^[0-9a-f]{2}/[0-9a-f]{2}/([0-9a-f]{64})\.webp$")
 
 
@@ -131,15 +128,9 @@ class _RemoteImageDownloader:
 
     @staticmethod
     def is_public_ip(ip: IPAddress) -> bool:
-        if isinstance(ip, ipaddress.IPv6Address):
-            if ip.scope_id is not None:
-                # e.g.: %eth0
-                return False
-            # ipv4
-            if ip.ipv4_mapped is not None:
-                ip = ip.ipv4_mapped
-            elif ip in _NAT64_WELL_KNOWN_NETWORK or ip in _IPV4_TRANSLATED_NETWORK:
-                ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.scope_id is not None:
+            return False
+        ip = normalize_ip(ip)
         return ip.is_global and not ip.is_multicast
 
     @staticmethod

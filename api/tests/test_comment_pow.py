@@ -406,6 +406,15 @@ class BrowserCommentTest(TestCase):
                     403,
                 )
 
+                self.assertEqual(
+                    self.post_json(
+                        url,
+                        body,
+                        client=anonymous,
+                        headers={**anon_headers, "Origin": "https://untrusted.invalid"},
+                    ).status_code,
+                    403,
+                )
                 fresh_anon = Client(enforce_csrf_checks=True)
                 self.assertEqual(
                     self.post_json(

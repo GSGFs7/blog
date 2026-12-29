@@ -88,6 +88,11 @@ SECURE_CSP = CSP_POLICY
 
 FERNET_KEY = require("FERNET_KEY")
 FERNET_OLD_KEYS = get_list("FERNET_OLD_KEYS")
+COMMENT_IP_HASH_KEY = (
+    get_str("COMMENT_IP_HASH_KEY", SECRET_KEY)
+    if is_debug()
+    else require("COMMENT_IP_HASH_KEY")
+)
 
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators

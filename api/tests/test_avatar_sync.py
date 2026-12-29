@@ -498,6 +498,16 @@ class AvatarServiceTest(TestCase):
                     self.service._downloader.is_public_ip(IPv6Address(address))
                 )
 
+        for address in (
+            "2606:4700::1111%eth0",
+            "::ffff:93.184.216.34%eth0",
+            "64:ff9b::93.184.216.34%eth0",
+        ):
+            with self.subTest(address=address):
+                self.assertFalse(
+                    self.service._downloader.is_public_ip(IPv6Address(address))
+                )
+
     def test_mirror_shares_timeout_across_redirects_ip_attempts_and_chunks(self):
         now = 0.0
         requests = []

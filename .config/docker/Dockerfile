@@ -64,6 +64,7 @@ RUN mkdir -p /var/log/supervisor && \
     env DATABASE_ENGINE=sqlite3 \
         DJANGO_SECRET_KEY=build-only \
         FERNET_KEY=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE= \
+        COMMENT_IP_HASH_KEY=build-only \
         pnpm run build:all
 
 EXPOSE 8000

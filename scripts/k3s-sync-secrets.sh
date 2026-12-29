@@ -36,6 +36,7 @@ if [ -z "${S3_PUBLIC_DOMAIN:-}" ] && [ -n "${S3_PUBLIC_URL:-}" ]; then
 fi
 
 required_keys=(
+    COMMENT_IP_HASH_KEY
     DATABASE_PASSWORD
     DATABASE_USER
     DJANGO_SECRET_KEY
@@ -48,6 +49,7 @@ required_keys=(
 )
 secret_keys=(
     ADMIN_EMAIL
+    COMMENT_IP_HASH_KEY
     DATABASE_PASSWORD
     DATABASE_USER
     DEFAULT_FROM_EMAIL
