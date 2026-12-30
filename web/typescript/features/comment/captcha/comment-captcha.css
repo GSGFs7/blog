@@ -4,8 +4,6 @@
   .comment-input__captcha {
     display: flex;
     min-inline-size: 0;
-    border-inline-end: 1px solid var(--color-border-subtle);
-    padding-inline-end: clamp(0.375rem, 1.6vw, 0.75rem);
   }
 
   .comment-input__verification {

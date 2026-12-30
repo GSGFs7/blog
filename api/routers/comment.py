@@ -125,7 +125,16 @@ def _lock_visible_reply_target(comment: Comment) -> bool:
 
 @sync_to_async
 @transaction.atomic
-def _create_comment(comment: Comment, success_status: int) -> Status:
+def _create_comment(
+    comment: Comment,
+    success_status: int,
+    *,
+    require_comments_enabled: bool = False,
+) -> Status:
+    if require_comments_enabled:
+        captcha = Captcha.objects.select_for_update().filter(pk=1).first()
+        if captcha is None or not captcha.allow_comments:
+            return _browser_error(403, "comments_disabled", "Comments are disabled")
     if comment.reply_to_id is not None and not _lock_visible_reply_target(comment):
         return _browser_error(404, "reply_target_not_found", "Reply target not found")
     comment.save(force_insert=True)
@@ -420,7 +429,7 @@ async def browser_comment(request: HttpRequest, body: BrowserCommentRequest):
     )
     CommentMarkdown.apply(comment, comment_html)
 
-    return await _create_comment(comment, 201)
+    return await _create_comment(comment, 201, require_comments_enabled=True)
 
 
 # get comment from id

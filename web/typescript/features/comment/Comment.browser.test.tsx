@@ -94,7 +94,14 @@ test("keeps a draft docked at the page bottom and floats only when scrolled abov
   await page.viewport(1100, 750);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
     if (url === "/api/auth/oauth/me") return Response.json({ guest_id: "guest", name: "Alice" });
-    if (url === "/api/comment/browser/captcha") return Response.json({ mode: "pow" });
+    if (url === "/api/comment/browser/captcha")
+      return Response.json({
+        mode: "pow",
+        authenticated: true,
+        allow_comments: true,
+        allow_anonymous: false,
+        turnstile_site_key: "",
+      });
     return Response.json({ comments: [] });
   });
   render(() => (
@@ -205,7 +212,14 @@ test("locks the reply target while posting and restores the draft on failure", a
   }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
     if (url === "/api/auth/oauth/me") return Response.json({ identity_id: 1, name: "Alice" });
-    if (url === "/api/comment/browser/captcha") return Response.json({ mode: "none" });
+    if (url === "/api/comment/browser/captcha")
+      return Response.json({
+        mode: "none",
+        authenticated: true,
+        allow_comments: true,
+        allow_anonymous: false,
+        turnstile_site_key: "",
+      });
     if (url === "/api/comment/browser/new") return pending.promise;
     return Response.json({ comments });
   });

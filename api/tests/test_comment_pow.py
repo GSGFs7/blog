@@ -922,3 +922,17 @@ class BrowserCommentTest(TestCase):
         reply = Comment.objects.get(pk=created.json()["id"])
         self.assertEqual(reply.root_id, root.pk)
         self.assertEqual(reply.reply_to_id, root.pk)
+
+    def test_rechecks_allow_comments_inside_submit_transaction(self):
+        _, data = self.issue_proof()
+
+        async def disable_comments(*args):
+            await Captcha.objects.filter(pk=1).aupdate(allow_comments=False)
+            return True
+
+        with patch.object(
+            CommentPoW, "consume_challenge", side_effect=disable_comments
+        ):
+            response = self.post_json(SUBMIT_URL, data)
+        self.assert_browser_error(response, 403, "comments_disabled")
+        self.assertFalse(Comment.objects.exists())

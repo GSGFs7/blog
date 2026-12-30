@@ -6,6 +6,7 @@ export type VerificationState = "idle" | "verifying" | "verified" | "error";
 
 export function CommentCaptcha(
   props: Readonly<{
+    checkboxRef?: (input: HTMLInputElement) => void;
     verifying: boolean;
     verified: boolean;
     disabled: boolean;
@@ -29,7 +30,9 @@ export function CommentCaptcha(
       >
         <span class="comment-input__mark">
           <input
+            ref={(element) => props.checkboxRef?.(element)}
             type="checkbox"
+            required
             class="comment-input__checkbox"
             aria-label="I'm not a bot"
             aria-busy={props.verifying ? "true" : undefined}

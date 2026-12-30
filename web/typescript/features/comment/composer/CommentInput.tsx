@@ -1,13 +1,14 @@
-import { Show } from "@solidjs/web";
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { Match, Show, Switch } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { buildLoginUrl } from "@/features/auth/url";
 import { useOAuthSession } from "@/features/auth/use-session";
 
-import { formatCommentError, isValidPostId, submitComment } from "../api";
+import { isValidPostId, submitComment } from "../api";
 import { CommentCaptcha } from "../captcha/CommentCaptcha";
 import { useCommentCaptcha } from "../captcha/use-captcha";
 import { CommentAvatar } from "../CommentAvatar";
+import { COMMENT_CLOSED_MESSAGE, formatCommentError } from "../errors";
 import type { CommentReplyTarget } from "../types";
 
 import "./comment-input.css";
@@ -22,25 +23,75 @@ export function CommentInput(
     onCancelReply?: () => void;
   }>,
 ) {
-  const { session, loading } = useOAuthSession();
+  const { session: oauthSession, loading, refresh } = useOAuthSession();
   const [submitting, setLocalSubmitting] = createSignal(false);
   function setSubmitting(value: boolean) {
     setLocalSubmitting(value);
     props.onSubmittingChange?.(value);
   }
   const [submitError, setSubmitError] = createSignal("");
-  const identity = createMemo(() => session()?.identity_id ?? null);
-  const activePostId = () => (identity() === null ? null : props.postId);
-  const captcha = useCommentCaptcha(activePostId);
-  const error = () => submitError() || captcha.error();
+  const identity = createMemo(() => oauthSession()?.identity_id ?? null);
+  const submitScope = createMemo(() =>
+    identity() === null ? null : `${props.postId}:${identity()}`,
+  );
+  let disposed = false;
+  let authRefreshInFlight = 0;
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  const captcha = useCommentCaptcha({
+    postId: () => props.postId,
+    identityId: identity,
+    active: () => identity() !== null,
+    onUnauthenticated: (source) => {
+      authRefreshInFlight += 1;
+      void refresh()
+        .then((confirmed) => {
+          if (
+            !disposed &&
+            source === "request" &&
+            confirmed &&
+            confirmed.identity_id === identity() &&
+            captcha.authenticated() === false
+          ) {
+            void captcha.reload();
+          }
+        })
+        .finally(() => {
+          authRefreshInFlight -= 1;
+        });
+    },
+  });
+
+  createEffect(
+    () => ({ session: oauthSession(), unauthenticated: captcha.authenticated() === false }),
+    (next, prev) => {
+      if (
+        authRefreshInFlight === 0 &&
+        prev !== undefined &&
+        next.session !== null &&
+        next.session !== prev.session &&
+        next.unauthenticated
+      ) {
+        void captcha.reload();
+      }
+    },
+  );
+  const session = () => (captcha.authenticated() === false ? null : oauthSession());
+  const commentsClosed = () => captcha.allowComments() === false;
+  const error = () =>
+    commentsClosed() ? COMMENT_CLOSED_MESSAGE : submitError() || captcha.error();
 
   const submitHint = createMemo(() => {
     if (loading()) return "Checking sign-in status…";
+    if (commentsClosed()) return COMMENT_CLOSED_MESSAGE;
     if (!session()) return "Sign in to comment.";
     if (submitting()) return "Posting your comment…";
     if (captcha.verifying()) return "Wait for verification to finish.";
-    if (captcha.mode() === undefined) return error() || "Loading verification…";
-    if (!captcha.canSubmit()) return "Complete the bot check first.";
+    if (captcha.loading() || captcha.mode() === undefined) {
+      return error() || "Loading verification…";
+    }
   });
 
   const placeholder = () => {
@@ -51,9 +102,10 @@ export function CommentInput(
   };
 
   let editor!: HTMLTextAreaElement;
+  let captchaCheckbox: HTMLInputElement | undefined;
   let activeSubmit: AbortController | undefined;
 
-  createEffect(activePostId, () => {
+  createEffect(submitScope, () => {
     setSubmitError("");
     setSubmitting(false);
     return () => {
@@ -84,7 +136,7 @@ export function CommentInput(
 
   async function post(event: SubmitEvent) {
     event.preventDefault();
-    if (!session() || submitting() || captcha.verifying() || !captcha.canSubmit()) {
+    if (submitHint() || activeSubmit) {
       return;
     }
 
@@ -101,6 +153,9 @@ export function CommentInput(
 
     const verification = captcha.consumeProof();
     if (!verification.ok) {
+      if (captchaCheckbox?.isConnected) {
+        captchaCheckbox.focus();
+      }
       return;
     }
 
@@ -122,7 +177,7 @@ export function CommentInput(
       editor.value = "";
       props.onPosted(replyTarget?.rootId ?? null);
     } catch (cause) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !captcha.syncError(cause)) {
         setSubmitError(formatCommentError(cause));
       }
     } finally {
@@ -227,24 +282,46 @@ export function CommentInput(
           </Show>
 
           <div class="comment-input__actions">
-            <Show
-              when={captcha.mode() === "pow" && session()}
-              fallback={
-                <Show when={error()}>
-                  <span class="comment-input__error" role="alert" title={error()}>
-                    {error()}
+            <Switch>
+              <Match when={!commentsClosed() && captcha.mode() === "pow" && session()}>
+                <CommentCaptcha
+                  checkboxRef={(element) => (captchaCheckbox = element)}
+                  verifying={captcha.verifying()}
+                  verified={captcha.verified()}
+                  disabled={submitting()}
+                  error={error()}
+                  onToggle={toggleVerification}
+                />
+              </Match>
+              <Match when={captcha.configFailed()}>
+                <button
+                  type="button"
+                  class="comment-input__retry"
+                  disabled={captcha.loading()}
+                  aria-busy={captcha.loading() ? "true" : undefined}
+                  title={captcha.loading() ? undefined : "Click to retry"}
+                  onClick={() => void captcha.reload()}
+                >
+                  <Show when={!captcha.loading()} fallback={<span role="status">Retrying…</span>}>
+                    <span class="comment-input__error" role="alert">
+                      {captcha.error()}
+                    </span>
+                  </Show>
+                </button>
+              </Match>
+              <Match when={commentsClosed()}>
+                <span class="comment-input__status" role="status" title={COMMENT_CLOSED_MESSAGE}>
+                  {COMMENT_CLOSED_MESSAGE}
+                </span>
+              </Match>
+              <Match when={error()}>
+                {(message) => (
+                  <span class="comment-input__error" role="alert" title={message()}>
+                    {message()}
                   </span>
-                </Show>
-              }
-            >
-              <CommentCaptcha
-                verifying={captcha.verifying()}
-                verified={captcha.verified()}
-                disabled={submitting()}
-                error={error()}
-                onToggle={toggleVerification}
-              />
-            </Show>
+                )}
+              </Match>
+            </Switch>
             <span class="comment-input__submit" title={submitHint()}>
               <button
                 class="comment-input__action"
