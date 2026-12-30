@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import secrets
 from enum import StrEnum
 from urllib.parse import urlsplit
 
@@ -39,3 +42,17 @@ def safe_oauth_return_url(
     ):
         return fallback_url
     return value
+
+
+def pkce_pair() -> tuple[str, str]:
+    """
+    OAuth PKCE (RFC 7636)
+
+    0. when user login, server create a verifier & verifier's hash(challenge)
+    1. user redirect to OAuth server with the 'challenge'
+    2. when server use the code which provide by OAuth server, must add the verifier
+    """
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return verifier, challenge

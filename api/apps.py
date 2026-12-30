@@ -9,6 +9,7 @@ class ApiConfig(AppConfig):
 
     def ready(self) -> None:
         # Import signals to make sure they are registered
+        import api.checks  # noqa: F401
         import api.signals  # noqa: F401
 
         # if don't need init

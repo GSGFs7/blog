@@ -112,6 +112,8 @@ class OAuthEndpointTest(TransactionTestCase):
         )
 
     def test_callback_creates_session_and_logout_clears_it(self):
+        self.client.get(reverse("login"))
+        pre_login_csrf = self.client.cookies["csrftoken"].value
         _, state = self.start_login("/posts/1")
 
         with patch(
@@ -131,7 +133,15 @@ class OAuthEndpointTest(TransactionTestCase):
             "http://testserver/api/auth/oauth/example/callback",
         )
         self.assertTrue(login.await_args.kwargs["code_verifier"])
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/oauth/logout",
+                HTTP_X_CSRFTOKEN=pre_login_csrf,
+            ).status_code,
+            403,
+        )
 
+        self.client.cookies.pop("csrftoken", None)
         response = self.client.get("/api/auth/oauth/me")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -144,8 +154,16 @@ class OAuthEndpointTest(TransactionTestCase):
                 "name": "Test User",
                 "email": "user@example.com",
                 "avatar": self.avatar.url,
+                "is_admin": False,
             },
         )
+        self.assertIn("csrftoken", response.cookies)
+
+        self.guest.is_admin = True
+        self.guest.save(update_fields=["is_admin"])
+        admin_response = self.client.get("/api/auth/oauth/me")
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertTrue(admin_response.json()["is_admin"])
 
         response = self.client.post("/api/auth/oauth/logout")
         self.assertEqual(response.status_code, 403)

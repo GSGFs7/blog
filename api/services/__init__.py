@@ -13,6 +13,7 @@ from .oauth import (
     OAuthUser,
 )
 from .oauth_flow import OAuthError, safe_oauth_return_url
+from .oauth_handoff import OAuthHandoff
 
 __all__ = [
     "AvatarRetryableError",
@@ -26,5 +27,6 @@ __all__ = [
     "OAuthToken",
     "OAuthUser",
     "OAuthError",
+    "OAuthHandoff",
     "safe_oauth_return_url",
 ]

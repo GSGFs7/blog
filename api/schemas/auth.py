@@ -16,3 +16,4 @@ class OAuthSessionSchema(Schema):
     name: str
     email: str
     avatar: str
+    is_admin: bool
