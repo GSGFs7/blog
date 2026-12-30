@@ -8,6 +8,7 @@ from ninja.schema import Schema
 from pydantic import Field
 
 from api.markdown import CommentMarkdown
+from api.services.comment.errors import CommentErrorCode as BrowserCommentErrorCode
 
 from .base import MessageSchema, PaginationSchema
 
@@ -130,23 +131,6 @@ class CommentChallengeResponse(Schema):
     token: str
     difficulty: int
     expires_at: int
-
-
-BrowserCommentErrorCode = Literal[
-    "not_authenticated",
-    "comments_disabled",
-    "rate_limited",
-    "pow_disabled",
-    "post_not_found",
-    "reply_target_not_found",
-    "captcha_required",
-    "captcha_invalid",
-    "captcha_consumed",
-    "invalid_content",
-    "content_too_complex",
-    "captcha_unavailable",
-    "renderer_unavailable",
-]
 
 
 class BrowserCommentErrorSchema(MessageSchema):

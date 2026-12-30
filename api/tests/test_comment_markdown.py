@@ -416,7 +416,7 @@ class CommentMarkdownTest(TestCase):
             "arender",
             side_effect=CommentRenderError("unavailable"),
         ):
-            with self.assertLogs("api.routers.comment", level="ERROR"):
+            with self.assertLogs("api.services.comment.service", level="ERROR"):
                 resp = browser.post(
                     "/api/comment/browser/new",
                     {"post_id": self.post.pk, "content": "will fail"},
@@ -472,7 +472,7 @@ class CommentMarkdownTest(TestCase):
             "arender",
             side_effect=CommentRenderError("unavailable"),
         ):
-            with self.assertLogs("api.routers.comment", level="ERROR"):
+            with self.assertLogs("api.services.comment.service", level="ERROR"):
                 api_fail = self.client.post(
                     "/api/comment/new",
                     data=json.dumps(api_payload),

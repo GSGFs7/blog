@@ -18,6 +18,8 @@ from api.models import (
     OAuthProvider,
     Post,
 )
+from api.routers.comment import _ERROR_STATUS
+from api.services.comment import CommentErrorCode
 from media_service.models import MirroredImage
 
 
@@ -103,6 +105,46 @@ class TestComment(TestCase):
         response_data = json.loads(response.content)
         self.assertEqual(response_data["id"], created_comment.pk)
         self.assertEqual(created_comment.status, Comment.Status.PUBLISHED)
+
+    def test_client_reply_preserves_content_and_uses_message_errors(self):
+        root = Comment.objects.create(post=self.post, content="root")
+        target = Comment.objects.create(
+            post=self.post, content="target", root=root, reply_to=root
+        )
+        data = {
+            "provider_key": "myself",
+            "user_id": "114514",
+            "content": "  reply  ",
+            "post_id": self.post.pk,
+            "reply_to_id": target.pk,
+        }
+
+        def submit():
+            token = create_client_token(
+                self.api_client.client_id, self.credential.kid, self.credential.secret
+            )
+            return self.client.post(
+                "/api/comment/new",
+                data,
+                content_type="application/json",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        response = submit()
+        self.assertEqual(response.status_code, 200)
+        reply = Comment.objects.get(pk=response.json()["id"])
+        self.assertEqual(reply.content, data["content"])
+        self.assertEqual(reply.root_id, root.pk)
+        self.assertEqual(reply.reply_to_id, target.pk)
+
+        Comment.objects.filter(pk=target.pk).update(status=Comment.Status.SPAM)
+        response = submit()
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"message": "Reply target not found"})
+        self.assertEqual(Comment.objects.count(), 3)
+
+    def test_comment_error_status_mapping_is_exhaustive(self):
+        self.assertEqual(set(_ERROR_STATUS), set(CommentErrorCode))
 
     def test_get_all_comment_from_post_performance(self):
         # Create multiple comments

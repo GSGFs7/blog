@@ -16,7 +16,7 @@ from django_redis import get_redis_connection
 from redis.exceptions import NoScriptError, RedisError
 
 from api.models import Comment, CommentBlock, Post
-from api.services.comment_guard import (
+from api.services.comment.guard import (
     RATE_LIMIT_RULES,
     CommentGuard,
     CommentGuardForbidden,
@@ -102,7 +102,7 @@ class CommentGuardUnitTest(SimpleTestCase):
     async def test_rate_limit_redis_failure(self):
         subject = CommentGuard.build_subject("192.0.2.1")
         with patch(
-            "api.services.comment_guard.get_redis_connection", side_effect=RedisError
+            "api.services.comment.guard.get_redis_connection", side_effect=RedisError
         ):
             with self.assertRaises(CommentGuardUnavailable):
                 await CommentGuard.check_rate_limit(subject, "submit")
@@ -110,7 +110,7 @@ class CommentGuardUnitTest(SimpleTestCase):
         conn = MagicMock()
         conn.evalsha.side_effect = RedisError
         with patch(
-            "api.services.comment_guard.get_redis_connection", return_value=conn
+            "api.services.comment.guard.get_redis_connection", return_value=conn
         ):
             with self.assertRaises(CommentGuardUnavailable):
                 await CommentGuard.check_rate_limit(subject, "submit")
@@ -123,7 +123,7 @@ class CommentGuardUnitTest(SimpleTestCase):
         conn.evalsha.side_effect = NoScriptError
         conn.eval.return_value = 1
         with patch(
-            "api.services.comment_guard.get_redis_connection", return_value=conn
+            "api.services.comment.guard.get_redis_connection", return_value=conn
         ):
             await CommentGuard.check_rate_limit(subject, "challenge")
         conn.evalsha.assert_called_once()
@@ -133,7 +133,7 @@ class CommentGuardUnitTest(SimpleTestCase):
         conn.evalsha.side_effect = NoScriptError
         conn.eval.return_value = 0
         with patch(
-            "api.services.comment_guard.get_redis_connection", return_value=conn
+            "api.services.comment.guard.get_redis_connection", return_value=conn
         ):
             with self.assertRaises(CommentGuardRateLimited):
                 await CommentGuard.check_rate_limit(subject, "challenge")
@@ -143,7 +143,7 @@ class CommentGuardUnitTest(SimpleTestCase):
         conn.evalsha.side_effect = NoScriptError
         conn.eval.side_effect = RedisError
         with patch(
-            "api.services.comment_guard.get_redis_connection", return_value=conn
+            "api.services.comment.guard.get_redis_connection", return_value=conn
         ):
             with self.assertRaises(CommentGuardUnavailable):
                 await CommentGuard.check_rate_limit(subject, "challenge")
@@ -252,7 +252,7 @@ class CommentGuardBlockAndCheckTest(TestCase):
             ip_hash=subject.ip_hash,
             expires_at=fixed_now + timedelta(milliseconds=500),
         )
-        with patch("api.services.comment_guard.timezone.now", return_value=fixed_now):
+        with patch("api.services.comment.guard.timezone.now", return_value=fixed_now):
             self.assertTrue(await CommentGuard.is_blocked(subject.ip_hash))
         self.assertIsNone(cache.get(CommentBlock.cache_key(subject.ip_hash)))
 
@@ -278,10 +278,10 @@ class CommentGuardBlockAndCheckTest(TestCase):
             cache.clear()
             with (
                 patch(
-                    "api.services.comment_guard.timezone.now",
+                    "api.services.comment.guard.timezone.now",
                     return_value=expires - timedelta(seconds=remaining),
                 ),
-                patch("api.services.comment_guard.cache.set") as store,
+                patch("api.services.comment.guard.cache.set") as store,
             ):
                 self.assertEqual(
                     await CommentGuard.is_blocked(subject.ip_hash), remaining > 0
@@ -291,7 +291,7 @@ class CommentGuardBlockAndCheckTest(TestCase):
     async def test_block_dependency_failure(self):
         for method in ("get", "set"):
             with patch(
-                f"api.services.comment_guard.cache.{method}",
+                f"api.services.comment.guard.cache.{method}",
                 side_effect=ConnectionError,
             ):
                 with self.assertRaises(CommentGuardUnavailable):

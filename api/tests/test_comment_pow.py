@@ -17,7 +17,7 @@ from api.models import (
     OAuthProvider,
     Post,
 )
-from api.services.comment_pow import CommentPoW
+from api.services.comment.pow import CommentPoW
 from api.services.oauth_session import OAUTH_IDENTITY_SESSION_KEY
 
 CHALLENGE_URL = "/api/comment/browser/challenge"
@@ -57,7 +57,7 @@ class CommentProofTest(SimpleTestCase):
             ),
         ):
             with self.subTest(subject=subject, difficulty=difficulty):
-                with patch("api.services.comment_pow.time") as clock:
+                with patch("api.services.comment.pow.time") as clock:
                     clock.time.return_value = now
                     token, issued_difficulty, expires_at = CommentPoW.issue_challenge(
                         subject, 42, difficulty=difficulty
@@ -72,7 +72,7 @@ class CommentProofTest(SimpleTestCase):
                     if CommentPoW.proof_matches(token, candidate, difficulty)
                 )
 
-                with patch("api.services.comment_pow.time") as clock:
+                with patch("api.services.comment.pow.time") as clock:
                     clock.time.return_value = now + 2.5
                     self.assertIsNone(
                         CommentPoW.verify_challenge(token, nonce, other_subject, 42)
@@ -88,13 +88,13 @@ class CommentProofTest(SimpleTestCase):
                 self.assertEqual(verified_expires_at, expires_at)
                 self.assertEqual(issued_at, int(now * 1000))
 
-                with patch("api.services.comment_pow.time") as clock:
+                with patch("api.services.comment.pow.time") as clock:
                     clock.time.return_value = expires_at
                     self.assertIsNone(
                         CommentPoW.verify_challenge(token, nonce, subject, 42)
                     )
 
-                with patch("api.services.comment_pow.time") as clock:
+                with patch("api.services.comment.pow.time") as clock:
                     clock.time.return_value = now + 3
                     self.assertTrue(
                         async_to_sync(CommentPoW.consume_challenge)(
@@ -641,7 +641,7 @@ class BrowserCommentTest(TestCase):
 
     def test_expired_challenge_is_rejected(self):
         challenge, data = self.issue_proof()
-        with patch("api.services.comment_pow.time") as clock:
+        with patch("api.services.comment.pow.time") as clock:
             clock.time.return_value = challenge["expires_at"]
             self.assert_browser_error(
                 self.post_json(SUBMIT_URL, data), 400, "captcha_invalid"
@@ -751,9 +751,14 @@ class BrowserCommentTest(TestCase):
             (httpx2.Response(503), 503, "captcha_unavailable"),
             (httpx2.Response(200, json=siteverify), 201, None),
         ):
-            with patch(
-                "api.services.turnstile.httpx2.AsyncClient",
-                return_value=fake_client(result),
+            with (
+                patch(
+                    "api.services.turnstile.httpx2.AsyncClient",
+                    return_value=fake_client(result),
+                ),
+                self.assertLogs("api.services.turnstile", level="WARNING")
+                if expected_status == 503
+                else self.assertNoLogs("api.services.turnstile", level="WARNING"),
             ):
                 response = self.post_json(SUBMIT_URL, data)
                 if expected_code is None:
