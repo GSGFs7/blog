@@ -21,6 +21,7 @@ INSTALLED_APPS = [
     "django_prometheus",
     "api.apps.ApiConfig",
     "media_service.apps.MediaServiceConfig",
+    "moments.apps.MomentsConfig",
     "web.apps.WebConfig",
 ]
 

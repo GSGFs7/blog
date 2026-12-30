@@ -20,6 +20,7 @@ from PIL import ImageOps, JpegImagePlugin
 from core.hash import calculate_blake3_hash
 from media_service.constants import (
     AVIF_MASTER_QUALITY,
+    IMAGE_FORMAT_EXTENSIONS,
     JPEG_MASTER_FALLBACK_QUALITY,
     RESPONSIVE_IMAGE_WIDTHS,
     WEBP_MASTER_QUALITY,
@@ -214,6 +215,26 @@ class ImageVariant(BaseModel):
         ]
 
 
+@dataclass(slots=True)
+class PreparedImage:
+    content: BytesIO
+    checksum: str
+    width: int
+    height: int
+    size: int
+    mime_type: str
+    image_format: str
+
+    def close(self) -> None:
+        self.content.close()
+
+    def __enter__(self) -> "PreparedImage":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+
 # Create your models here.
 class Image(BaseModel):
     """logical image file"""
@@ -254,26 +275,8 @@ class Image(BaseModel):
     def url(self) -> str:
         return self.resource.file.url
 
-    # DRY principle
-    # read: https://docs.djangoproject.com/en/6.0/misc/design-philosophies/#don-t-repeat-yourself-dry
     @classmethod
-    def create_from_file(
-        cls,
-        content: IO[bytes],
-        filename: str,
-        alt_text: str = "",
-        description: str = "",
-        uploader: models.Model | None = None,
-        metadata: dict | None = None,
-    ) -> tuple["Image", ImageResource, bool]:
-
-        # NOTE: There are some problem here
-        #  1. image workflow is too long & complex, sync blocking in front, reduce QPS.
-        #  2. if calculate hash only, EXIF clean and duplicates removing will invalid,
-        #     and hash remap is too unelegant.
-        #  Feature-rich & High-concurrency can't have it both ways?
-        #  just like CAP theorem?
-
+    def prepare_file(cls, content: IO[bytes], filename: str) -> PreparedImage:
         # 0. extract basic info and verify file integrity
         try:
             inspection = inspect_image(content)
@@ -296,11 +299,13 @@ class Image(BaseModel):
 
         # TODO: some photography may needs keep some EXIF
         # 1. clean metadata
-        cleaned_io: BytesIO = None
+        canonical_ext = IMAGE_FORMAT_EXTENSIONS.get(inspection.image_format.upper(), "")
+        clean_filename = f"input{canonical_ext}" if canonical_ext else filename
+        cleaned_io: BytesIO | None = None
         try:
             cleaned_io = cls._process_clean_metadata(
                 content_for_cleaning,
-                filename,
+                clean_filename,
                 already_cleaned=normalized_io is not None,
             )
             del content
@@ -312,38 +317,26 @@ class Image(BaseModel):
             if normalized_io is not None and cleaned_io is not normalized_io:
                 normalized_io.close()
 
-        # 2. checksum
-        checksum = cls._calculate_file_checksum(cleaned_io)
-
-        # 3. write to db
-        final_inspection = inspect_image(cleaned_io)
-        res_meta = ImageResource.ImageResourceMeta(
-            final_inspection.width,
-            final_inspection.height,
-            cleaned_io.getbuffer().nbytes,
-            final_inspection.mime_type,
-        )
-        return cls._create_from_file__write_db(
-            cleaned_io=cleaned_io,
-            checksum=checksum,
-            filename=filename,
-            res_meta=res_meta,
-            alt_text=alt_text,
-            description=description,
-            uploader=uploader,
-            metadata=metadata,
-        )
+        try:
+            # 2. checksum
+            checksum = cls._calculate_file_checksum(cleaned_io)
+            final_inspection = inspect_image(cleaned_io)
+            cleaned_io.seek(0)
+            return PreparedImage(
+                content=cleaned_io,
+                checksum=checksum,
+                width=final_inspection.width,
+                height=final_inspection.height,
+                size=cleaned_io.getbuffer().nbytes,
+                mime_type=final_inspection.mime_type,
+                image_format=final_inspection.image_format,
+            )
+        except Exception:
+            cleaned_io.close()
+            raise
 
     @classmethod
-    async def acreate_from_file(
-        cls,
-        content: IO[bytes],
-        filename: str,
-        alt_text: str = "",
-        description: str = "",
-        uploader: models.Model | None = None,
-        metadata: dict | None = None,
-    ) -> tuple["Image", ImageResource, bool]:
+    async def aprepare_file(cls, content: IO[bytes], filename: str) -> PreparedImage:
         # 0. verify
         try:
             inspection = await ainspect_image(content)
@@ -367,11 +360,13 @@ class Image(BaseModel):
             raise ValidationError("Could not normalize image orientation")
 
         # 1. clean EXIF data
-        cleaned_io: BytesIO = None
+        canonical_ext = IMAGE_FORMAT_EXTENSIONS.get(inspection.image_format.upper(), "")
+        clean_filename = f"input{canonical_ext}" if canonical_ext else filename
+        cleaned_io: BytesIO | None = None
         try:
             cleaned_io = await cls._aprocess_clean_metadata(
                 content_for_cleaning,
-                filename,
+                clean_filename,
                 already_cleaned=normalized_io is not None,
             )
             del content
@@ -382,27 +377,107 @@ class Image(BaseModel):
             if normalized_io is not None and cleaned_io is not normalized_io:
                 normalized_io.close()
 
-        # 2. checksum
-        checksum = await cls._acalculate_file_checksum(cleaned_io)
+        try:
+            # 2. checksum
+            checksum = await cls._acalculate_file_checksum(cleaned_io)
+            final_inspection = await ainspect_image(cleaned_io)
+            cleaned_io.seek(0)
+            return PreparedImage(
+                content=cleaned_io,
+                checksum=checksum,
+                width=final_inspection.width,
+                height=final_inspection.height,
+                size=cleaned_io.getbuffer().nbytes,
+                mime_type=final_inspection.mime_type,
+                image_format=final_inspection.image_format,
+            )
+        except Exception:
+            cleaned_io.close()
+            raise
 
-        # 3. write to db
-        final_inspection = await ainspect_image(cleaned_io)
+    # DRY principle
+    # read: https://docs.djangoproject.com/en/6.0/misc/design-philosophies/#don-t-repeat-yourself-dry
+    @classmethod
+    def create_from_file(
+        cls,
+        content: IO[bytes],
+        filename: str,
+        alt_text: str = "",
+        description: str = "",
+        uploader: models.Model | None = None,
+        metadata: dict | None = None,
+    ) -> tuple["Image", ImageResource, bool]:
+
+        # NOTE: There are some problem here
+        #  1. image workflow is too long & complex, sync blocking in front, reduce QPS.
+        #  2. if calculate hash only, EXIF clean and duplicates removing will invalid,
+        #     and hash remap is too unelegant.
+        #  Feature-rich & High-concurrency can't have it both ways?
+        #  just like CAP theorem?
+
+        prepared = cls.prepare_file(content, filename)
         res_meta = ImageResource.ImageResourceMeta(
-            final_inspection.width,
-            final_inspection.height,
-            cleaned_io.getbuffer().nbytes,
-            final_inspection.mime_type,
+            prepared.width,
+            prepared.height,
+            prepared.size,
+            prepared.mime_type,
         )
-        return await cls._acreate_from_file__write_db(
-            cleaned_io=cleaned_io,
-            checksum=checksum,
-            filename=filename,
-            res_meta=res_meta,
-            alt_text=alt_text,
-            description=description,
-            uploader=uploader,
-            metadata=metadata,
+        canonical_ext = IMAGE_FORMAT_EXTENSIONS.get(prepared.image_format.upper(), "")
+        storage_filename = (
+            f"{prepared.checksum}{canonical_ext}" if canonical_ext else filename
         )
+        try:
+            return cls._create_from_file__write_db(
+                cleaned_io=prepared.content,
+                checksum=prepared.checksum,
+                filename=filename,
+                storage_filename=storage_filename,
+                res_meta=res_meta,
+                alt_text=alt_text,
+                description=description,
+                uploader=uploader,
+                metadata=metadata,
+            )
+        except Exception:
+            prepared.close()
+            raise
+
+    @classmethod
+    async def acreate_from_file(
+        cls,
+        content: IO[bytes],
+        filename: str,
+        alt_text: str = "",
+        description: str = "",
+        uploader: models.Model | None = None,
+        metadata: dict | None = None,
+    ) -> tuple["Image", ImageResource, bool]:
+        prepared = await cls.aprepare_file(content, filename)
+        res_meta = ImageResource.ImageResourceMeta(
+            prepared.width,
+            prepared.height,
+            prepared.size,
+            prepared.mime_type,
+        )
+        canonical_ext = IMAGE_FORMAT_EXTENSIONS.get(prepared.image_format.upper(), "")
+        storage_filename = (
+            f"{prepared.checksum}{canonical_ext}" if canonical_ext else filename
+        )
+        try:
+            return await cls._acreate_from_file__write_db(
+                cleaned_io=prepared.content,
+                checksum=prepared.checksum,
+                filename=filename,
+                storage_filename=storage_filename,
+                res_meta=res_meta,
+                alt_text=alt_text,
+                description=description,
+                uploader=uploader,
+                metadata=metadata,
+            )
+        except Exception:
+            prepared.close()
+            raise
 
     # --- verify & normalize ---
 
@@ -550,6 +625,7 @@ class Image(BaseModel):
         cleaned_io: BytesIO,
         checksum: str,
         filename: str,
+        storage_filename: str | None = None,
         res_meta: ImageResource.ImageResourceMeta,
         alt_text: str,
         description: str,
@@ -561,11 +637,14 @@ class Image(BaseModel):
         else:
             content_type = None
 
+        effective_storage_name = storage_filename or filename
         cleaned_io.seek(0)
+        upload_file = File(cleaned_io, name=effective_storage_name)
+        upload_file.content_type = res_meta.mime_type
         img_res, created = ImageResource.objects.get_or_create(
             checksum=checksum,
             defaults={
-                "file": File(cleaned_io, name=filename),
+                "file": upload_file,
                 "width": res_meta.width,
                 "height": res_meta.height,
                 "size": res_meta.size,
@@ -576,16 +655,16 @@ class Image(BaseModel):
         # if the img has been deleted but resource record exist, re-upload it
         if not created and not img_res.file.storage.exists(img_res.file.name):
             cleaned_io.seek(0)
-            stored_name = img_res.file.storage.save(
-                img_res.file.name, File(cleaned_io, name=filename)
-            )
+            reupload_file = File(cleaned_io, name=effective_storage_name)
+            reupload_file.content_type = res_meta.mime_type
+            stored_name = img_res.file.storage.save(img_res.file.name, reupload_file)
             if stored_name != img_res.file.name:
                 img_res.file.name = stored_name
                 img_res.save(update_fields=["file"])
 
         img = cls.objects.create(
             resource=img_res,
-            original_name=filename,
+            original_name=filename[:255],
             uploader_type=content_type,
             uploader_id=uploader.pk if uploader else None,
             alt_text=alt_text,
@@ -601,6 +680,7 @@ class Image(BaseModel):
         cleaned_io: BytesIO,
         checksum: str,
         filename: str,
+        storage_filename: str | None = None,
         res_meta: ImageResource.ImageResourceMeta,
         alt_text: str,
         description: str,
@@ -611,6 +691,7 @@ class Image(BaseModel):
             cleaned_io=cleaned_io,
             checksum=checksum,
             filename=filename,
+            storage_filename=storage_filename,
             res_meta=res_meta,
             alt_text=alt_text,
             description=description,

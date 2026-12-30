@@ -54,6 +54,15 @@ class HeadersMiddleware:
             return response
 
         if page_cache is not None:
+            if (
+                getattr(response, "_allow_private_media_cache", False)
+                and response.status_code in {200, 304}
+                and not cls._is_html_response(response)
+                and has_vary_header(response, "Cookie")
+            ):
+                response.headers["Cloudflare-CDN-Cache-Control"] = "private, no-store"
+                response.headers["X-Page-Cache"] = "private"
+                return response
             return private_page_response(response)
 
         is_api = request.path_info == "/api" or request.path_info.startswith("/api/")

@@ -73,3 +73,17 @@ def private_page_response(response: ResponseT) -> ResponseT:
     response.headers.pop("X-Page-Cache-Max-Stale", None)
     response.headers.pop("X-Page-Generated-At", None)
     return response
+
+
+def private_media_response(
+    response: ResponseT,
+    *,
+    cache_control: str = "private, no-cache",
+) -> ResponseT:
+    response.headers["Cache-Control"] = cache_control
+    response.headers["Cloudflare-CDN-Cache-Control"] = "private, no-store"
+    response.headers["X-Page-Cache"] = "private"
+    response.headers.pop("X-Page-Cache-Max-Stale", None)
+    response.headers.pop("X-Page-Generated-At", None)
+    response._allow_private_media_cache = True
+    return response

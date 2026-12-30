@@ -28,6 +28,20 @@ IMAGE_ALLOWED_FORMAT: set[str] = {
     "image/webp",
 }
 
+IMAGE_FORMAT_EXTENSIONS: dict[str, str] = {
+    "APNG": ".png",
+    "AVIF": ".avif",
+    "BMP": ".bmp",
+    "GIF": ".gif",
+    "HEIC": ".heic",
+    "HEIF": ".heif",
+    "JPEG": ".jpg",
+    "JXL": ".jxl",
+    "PNG": ".png",
+    "TIFF": ".tiff",
+    "WEBP": ".webp",
+}
+
 RESPONSIVE_IMAGE_WIDTHS = (320, 640, 1280, 1920)
 
 # /images/raw/...

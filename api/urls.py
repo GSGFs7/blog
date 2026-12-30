@@ -2,6 +2,7 @@ from ninja import NinjaAPI
 from ninja.errors import HttpError
 
 from accounts.decorators import otp_staff_required
+from moments.routers import router as moments_router
 
 from .routers.anime import router as anime_router
 from .routers.auth import router as auth_router
@@ -44,6 +45,7 @@ api.add_router("/gal", gal_router)
 api.add_router("/health", health_router)
 api.add_router("/image", image_router)
 api.add_router("/markdown", markdown_router)
+api.add_router("/moments", moments_router)
 api.add_router("/page", page_router)
 api.add_router("/post", posts_router)
 api.add_router("", root_router)

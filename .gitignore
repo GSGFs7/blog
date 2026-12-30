@@ -45,6 +45,7 @@ backups/
 db.sqlite3
 sentence_transformers_models/
 media/
+private_media/
 
 # Generated project files
 django.tar.zst

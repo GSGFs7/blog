@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from .base import BASE_DIR
 from .env import get_bool, get_str
 from .security import IMAGE_CDN_ORIGIN
@@ -10,11 +12,15 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 # Media files
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT: Path = BASE_DIR / "media"
+PRIVATE_MEDIA_ROOT = Path(
+    get_str("PRIVATE_MEDIA_ROOT", str(BASE_DIR / "private_media"))
+)
 
 # img
 USE_S3 = get_bool("USE_S3", False)
 S3_BUCKET_NAME = get_str("S3_BUCKET_NAME")
+S3_PRIVATE_BUCKET_NAME = get_str("S3_PRIVATE_BUCKET_NAME")
 S3_ENDPOINT_URL = get_str("S3_ENDPOINT_URL")
 S3_ACCESS_KEY_ID = get_str("S3_ACCESS_KEY_ID")
 S3_SECRET_ACCESS_KEY = get_str("S3_SECRET_ACCESS_KEY")

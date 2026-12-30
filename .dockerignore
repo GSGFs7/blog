@@ -57,6 +57,7 @@ vercel.json
 testapp/
 .ssh/
 media/
+private_media/
 staticfiles/
 web/static/dist/
 web/static/ssr/
