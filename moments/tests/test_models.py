@@ -1,6 +1,8 @@
+from unittest.mock import patch
+
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from api.models import Guest
 from media_service.models import Image, ImageResource
@@ -122,3 +124,50 @@ class MomentModelsTest(TestCase):
                 guest=self.visitor_guest,
                 reaction_key="❤️",
             )
+
+    @override_settings(
+        IMAGE_PICTURE_URL_PREFIXES={
+            "/media/images/raw/": {
+                "avif": "/media/images/avif/",
+                "webp": "/media/images/webp/",
+            }
+        }
+    )
+    def test_processed_image_signal_refreshes_inline_moment_html(self):
+        moment = Moment.objects.create(
+            author=self.admin_guest,
+            visibility=Moment.Visibility.PUBLIC,
+            content=f"![pub]({self.resource.file.url})",
+            content_html="",
+        )
+        MomentImage.objects.create(
+            moment=moment,
+            position=0,
+            is_inline=True,
+            public_image=self.public_image,
+        )
+
+        avif_path = f"images/avif/aa/aa/{'a' * 64}.avif"
+        placeholder = "data:image/webp;base64,AAAA"
+
+        with (
+            patch("media_service.signals.process_image.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.resource.avif_file = avif_path
+            self.resource.save(update_fields=["avif_file", "is_processed"])
+        moment.refresh_from_db()
+        self.assertIn("<picture>", moment.content_html)
+        self.assertIn(f"/media/{avif_path}", moment.content_html)
+        delay.assert_not_called()
+
+        Moment.objects.filter(pk=moment.pk).update(content_html="")
+        with (
+            patch("media_service.signals.process_image.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.resource.placeholder = placeholder
+            self.resource.save(update_fields=["placeholder"])
+        moment.refresh_from_db()
+        self.assertIn(placeholder, moment.content_html)
+        delay.assert_called_once_with(self.resource.pk)

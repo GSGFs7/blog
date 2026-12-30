@@ -45,3 +45,26 @@ class MediaSignalsTest(TestCase):
             )
 
         delay.assert_called_once()
+
+    def test_broker_error_in_on_commit_is_logged_and_does_not_raise(self):
+        with (
+            patch(
+                "media_service.signals.process_image.delay",
+                side_effect=RuntimeError("broker down"),
+            ) as delay,
+            self.assertLogs("media_service.signals", level="ERROR") as logs,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            file, size = self.build_image_resource_content()
+            resource = ImageResource.objects.create(
+                checksum="b" * 64,
+                file=file,
+                width=100,
+                height=100,
+                size=size,
+                mime_type="image/png",
+            )
+
+        delay.assert_called_once_with(resource.pk)
+        self.assertTrue(ImageResource.objects.filter(pk=resource.pk).exists())
+        self.assertIn("broker down", "\n".join(logs.output))

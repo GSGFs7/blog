@@ -28,17 +28,20 @@ def trigger_image_processing(sender, instance: ImageResource, created, **kwargs)
         or not instance.avif_file
         or not instance.thumbnail
     ):
-        try:
+        resource_id = instance.pk
 
-            def task():
-                process_image.delay(instance.pk)
-                logger.info(f"Triggered image processing for Image ID {instance.pk}")
+        def task():
+            try:
+                process_image.delay(resource_id)
+                logger.info(f"Triggered image processing for Image ID {resource_id}")
+            except Exception as e:
+                logger.error(
+                    "Failed to trigger image processing for Image ID %s: %s",
+                    resource_id,
+                    e,
+                )
 
-            transaction.on_commit(task)
-        except Exception as e:
-            logger.error(
-                f"Failed to trigger image processing for Image ID {instance.pk}: {e}"
-            )
+        transaction.on_commit(task, using=kwargs.get("using"), robust=True)
 
 
 # NOTE: QuerySet.update() will not trigger signal
