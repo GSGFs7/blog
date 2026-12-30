@@ -10,6 +10,7 @@ import { Comment } from "./Comment.island";
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   oauthSession.reset();
   vi.restoreAllMocks();
 });
@@ -92,7 +93,7 @@ test("keeps a draft docked at the page bottom and floats only when scrolled abov
   const { innerWidth, innerHeight } = window;
   onTestFinished(() => page.viewport(innerWidth, innerHeight));
   await page.viewport(1100, 750);
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
     if (url === "/api/auth/oauth/me") return Response.json({ guest_id: "guest", name: "Alice" });
     if (url === "/api/comment/browser/captcha")
       return Response.json({
@@ -112,12 +113,15 @@ test("keeps a draft docked at the page bottom and floats only when scrolled abov
       <footer class="site-footer">Footer</footer>
     </div>
   ));
+  await screen.findByText("Alice");
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/comment/browser/captcha", expect.anything());
+
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
   const checkbox = await screen.findByRole("checkbox");
   const editor = screen.getByRole("textbox");
   const form = editor.closest("form")!;
   const footer = screen.getByText("Footer");
 
-  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
   const naturalTop = form.getBoundingClientRect().top;
   editor.focus();
   await userEvent.fill(editor, "草稿");
@@ -245,4 +249,63 @@ test("locks the reply target while posting and restores the draft on failure", a
   expect(reply).toHaveAttribute("aria-pressed", "true");
   expect(root).toBeEnabled();
   expect(cancel).toBeEnabled();
+});
+
+test("lets signed-out visitors draft a reply, links back to #comments, and restores draft after sign-in", async ({
+  onTestFinished,
+}) => {
+  const originalUrl = window.location.pathname + window.location.search + window.location.hash;
+  onTestFinished(() => window.history.replaceState(null, "", originalUrl));
+  window.history.replaceState(null, "", "/blog/post-7");
+  let signedIn = false;
+  const comments = [
+    {
+      id: 1,
+      post_id: 7,
+      content: "<p>Hello</p>",
+      guest_name: "Alice",
+      is_anonymous: false,
+      author_key: "alice",
+      created_at: "2026-12-24T12:00:00Z",
+      avatar: "",
+    },
+  ];
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url === "/api/auth/oauth/me") {
+      return signedIn
+        ? Response.json({ identity_id: 2, name: "Bob", avatar: "" })
+        : new Response(null, { status: 401 });
+    }
+    if (url === "/api/comment/browser/captcha") {
+      return Response.json({
+        mode: "none",
+        authenticated: signedIn,
+        allow_comments: true,
+        allow_anonymous: false,
+        turnstile_site_key: "",
+      });
+    }
+    return Response.json({ comments });
+  });
+
+  const first = render(() => <Comment id={7} />);
+  expect(document.querySelector("#comments")).not.toBeNull();
+  const loginLink = await screen.findByRole("link", { name: "未登录，前往登录" });
+  expect(loginLink).toHaveAttribute("href", "/login?return_to=%2Fblog%2Fpost-7%23comments");
+
+  const floor = await screen.findByRole("button", { name: "回复 Alice (#1)" });
+  await userEvent.click(floor);
+  const editor1 = screen.getByRole("textbox", { name: "评论内容" });
+  await userEvent.fill(editor1, "先写好回复草稿");
+  expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
+  first.unmount();
+
+  oauthSession.reset();
+  signedIn = true;
+  render(() => <Comment id={7} />);
+  const editor2 = await screen.findByRole("textbox", { name: "评论内容" });
+  expect(editor2).toHaveValue("先写好回复草稿");
+  expect(await screen.findByText("(#1)")).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Submit" })).toBeEnabled());
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/comment/browser/new", expect.anything());
 });

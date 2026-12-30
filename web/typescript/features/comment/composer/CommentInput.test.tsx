@@ -9,21 +9,32 @@ const DEFAULT_AVATAR = "https://img.gsgfs.moe/default-avatar.png";
 
 afterEach(() => {
   document.cookie = "csrftoken=; Max-Age=0; path=/";
+  window.sessionStorage.clear();
   oauthSession.reset();
   vi.restoreAllMocks();
   window.history.replaceState(null, "", "/");
 });
 
-test("shows loading state then signed-out login link and disables editor", async () => {
+test("shows loading state then signed-out login link with #comments while keeping editor draftable", async () => {
   window.history.replaceState(null, "", "/blog/post-1?tab=comments");
 
-  let resolveFetch!: (response: Response) => void;
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    () =>
-      new Promise<Response>((resolve) => {
-        resolveFetch = resolve;
-      }),
-  );
+  let resolveAuth!: (response: Response) => void;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+    if (url === "/api/comment/browser/captcha") {
+      return Promise.resolve(
+        Response.json({
+          mode: "pow",
+          authenticated: false,
+          allow_comments: true,
+          allow_anonymous: false,
+          turnstile_site_key: "",
+        }),
+      );
+    }
+    return new Promise<Response>((resolve) => {
+      resolveAuth = resolve;
+    });
+  });
 
   render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} postId={1} onPosted={vi.fn()} />);
 
@@ -36,15 +47,24 @@ test("shows loading state then signed-out login link and disables editor", async
   expect(status.closest("a")).toBeNull();
   expect(status.closest("[data-loading]")).not.toBeNull();
 
-  resolveFetch(new Response(null, { status: 401 }));
+  resolveAuth(new Response(null, { status: 401 }));
 
   const loginLink = await screen.findByRole("link", { name: "未登录，前往登录" });
-  expect(loginLink).toHaveAttribute("href", "/login?return_to=%2Fblog%2Fpost-1%3Ftab%3Dcomments");
+  expect(loginLink).toHaveAttribute(
+    "href",
+    "/login?return_to=%2Fblog%2Fpost-1%3Ftab%3Dcomments%23comments",
+  );
   expect(loginLink).toHaveAttribute("hx-boost", "false");
   expect(loginLink).toHaveTextContent("未登录");
-  expect(editor).toBeDisabled();
-  expect(editor).toHaveAttribute("placeholder", "评论前请先登录");
+  expect(editor).not.toBeDisabled();
+  expect(editor).toHaveAttribute("placeholder", "可先输入草稿，登录后发布……");
   expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
+  await vi.waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/comment/browser/captcha",
+      expect.objectContaining({ cache: "no-store" }),
+    ),
+  );
 });
 
 test("shows signed-in user identity and keeps editor enabled", async () => {
@@ -310,7 +330,8 @@ test.each(["config", "challenge", "submit"])(
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/auth/oauth/me")).toHaveLength(2);
     expect(oauthSession.current).toBeNull();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    expect(editor).toBeDisabled();
+    expect(editor).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
     if (stage === "submit") expect(editor).toHaveValue("保留草稿");
   },
 );
@@ -393,4 +414,119 @@ test("restores signed-in composer on visibility refresh after failed auth refres
   await vi.waitFor(() => expect(screen.getByRole("button", { name: "Submit" })).toBeEnabled());
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
   expect(screen.getByRole("textbox")).not.toBeDisabled();
+});
+
+test("defers captcha prefetch until prefetch prop is true or editor is focused", async () => {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url === "/api/comment/browser/captcha") {
+      return Response.json({
+        mode: "none",
+        authenticated: false,
+        allow_comments: false,
+        allow_anonymous: false,
+        turnstile_site_key: "",
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  render(() => (
+    <CommentInput
+      defaultAvatarUrl={DEFAULT_AVATAR}
+      postId={3}
+      prefetch={false}
+      onPosted={vi.fn()}
+    />
+  ));
+
+  await screen.findByRole("link", { name: "未登录，前往登录" });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/comment/browser/captcha", expect.anything());
+
+  const editor = screen.getByRole("textbox", { name: "评论内容" });
+  fireEvent.focus(editor);
+
+  expect(await screen.findByText("Comments closed")).toHaveAttribute("role", "status");
+  expect(
+    fetchMock.mock.calls.filter(([url]) => url === "/api/comment/browser/captcha"),
+  ).toHaveLength(1);
+});
+
+test("persists unauthenticated draft across remount without auto-posting and clears after 201", async () => {
+  document.cookie = "csrftoken=test-csrf; path=/";
+  let signedIn = false;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url === "/api/auth/oauth/me") {
+      return signedIn
+        ? Response.json({ identity_id: 2, name: "Bob", avatar: "" })
+        : new Response(null, { status: 401 });
+    }
+    if (url === "/api/comment/browser/captcha") {
+      return Response.json({
+        mode: "none",
+        authenticated: signedIn,
+        allow_comments: true,
+        allow_anonymous: false,
+        turnstile_site_key: "",
+      });
+    }
+    if (url === "/api/comment/browser/new") {
+      return Response.json({ id: 42 }, { status: 201 });
+    }
+    throw new Error(`Unexpected request ${String(url)}`);
+  });
+
+  const first = render(() => (
+    <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} postId={9} onPosted={vi.fn()} />
+  ));
+  await screen.findByRole("link", { name: "未登录，前往登录" });
+  const editor1 = screen.getByRole("textbox", { name: "评论内容" });
+  fireEvent.input(editor1, { target: { value: "回跳后保留的草稿" } });
+  expect(window.sessionStorage.getItem("comment-draft-v1:9")).toContain("回跳后保留的草稿");
+  first.unmount();
+
+  oauthSession.reset();
+  signedIn = true;
+  const onPosted = vi.fn();
+  render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} postId={9} onPosted={onPosted} />);
+
+  const editor2 = screen.getByRole("textbox", { name: "评论内容" });
+  expect(editor2).toHaveValue("回跳后保留的草稿");
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Submit" })).toBeEnabled());
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/comment/browser/new", expect.anything());
+
+  fireEvent.submit(editor2.closest("form")!);
+  await vi.waitFor(() => expect(onPosted).toHaveBeenCalledOnce());
+  expect(editor2).toHaveValue("");
+  expect(window.sessionStorage.getItem("comment-draft-v1:9")).toBeNull();
+});
+
+test("shows retry button on unauthenticated 429 captcha error without losing draft", async () => {
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ code: "rate_limited" }, { status: 429 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        mode: "pow",
+        authenticated: false,
+        allow_comments: true,
+        allow_anonymous: false,
+        turnstile_site_key: "",
+      }),
+    );
+
+  render(() => <CommentInput defaultAvatarUrl={DEFAULT_AVATAR} postId={11} onPosted={vi.fn()} />);
+  const editor = screen.getByRole("textbox", { name: "评论内容" });
+  fireEvent.input(editor, { target: { value: "草稿不能丢" } });
+
+  const retry = await screen.findByRole("button", { name: "Try again soon" });
+  fireEvent.click(retry);
+
+  await vi.waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Try again soon" })).toBeNull(),
+  );
+  expect(editor).toHaveValue("草稿不能丢");
+  expect(
+    fetchMock.mock.calls.filter(([url]) => url === "/api/comment/browser/captcha"),
+  ).toHaveLength(2);
 });

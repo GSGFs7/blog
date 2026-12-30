@@ -10,6 +10,7 @@ import { useCommentCaptcha } from "../captcha/use-captcha";
 import { CommentAvatar } from "../CommentAvatar";
 import { COMMENT_CLOSED_MESSAGE, formatCommentError } from "../errors";
 import type { CommentReplyTarget } from "../types";
+import { clearCommentDraft, readCommentDraft, saveDraftContent } from "./draft";
 
 import "./comment-input.css";
 
@@ -18,7 +19,9 @@ export function CommentInput(
     defaultAvatarUrl: string;
     postId: number;
     onPosted: (repliedRootId?: number | null) => void;
+    prefetch?: boolean;
     replyTarget?: CommentReplyTarget | null;
+    autoFocusReply?: boolean;
     onSubmittingChange?: (value: boolean) => void;
     onCancelReply?: () => void;
   }>,
@@ -30,20 +33,31 @@ export function CommentInput(
     props.onSubmittingChange?.(value);
   }
   const [submitError, setSubmitError] = createSignal("");
+  const [sessionReady, setSessionReady] = createSignal(false);
+  const [selfInView, setSelfInView] = createSignal(false);
+  const [focused, setFocused] = createSignal(false);
   const identity = createMemo(() => oauthSession()?.identity_id ?? null);
   const submitScope = createMemo(() =>
     identity() === null ? null : `${props.postId}:${identity()}`,
   );
+  const prefetchActive = createMemo(() => (props.prefetch ?? selfInView()) || focused());
+  let form!: HTMLFormElement;
   let disposed = false;
   let authRefreshInFlight = 0;
   onCleanup(() => {
     disposed = true;
   });
 
+  createEffect(loading, (isLoading) => {
+    if (!isLoading) {
+      setSessionReady(true);
+    }
+  });
+
   const captcha = useCommentCaptcha({
     postId: () => props.postId,
     identityId: identity,
-    active: () => identity() !== null,
+    active: () => sessionReady() && prefetchActive(),
     onUnauthenticated: (source) => {
       authRefreshInFlight += 1;
       void refresh()
@@ -96,14 +110,48 @@ export function CommentInput(
 
   const placeholder = () => {
     if (!loading() && !session()) {
-      return "评论前请先登录";
+      return props.replyTarget ? "留个回复？" : "留个评论？";
     }
-    return props.replyTarget ? "写下你的回复……" : "留个评论？";
+    return props.replyTarget ? "留个回复？" : "留个评论？";
   };
 
   let editor!: HTMLTextAreaElement;
   let captchaCheckbox: HTMLInputElement | undefined;
   let activeSubmit: AbortController | undefined;
+
+  const usesExternalPrefetch = createMemo(() => props.prefetch !== undefined);
+
+  createEffect(
+    () => props.postId,
+    (postId) => {
+      setFocused(false);
+      editor.value = readCommentDraft(postId)?.content ?? "";
+    },
+  );
+
+  createEffect(
+    () => ({ postId: props.postId, external: usesExternalPrefetch() }),
+    ({ external }) => {
+      if (external) {
+        setSelfInView(false);
+        return;
+      }
+      if (typeof IntersectionObserver === "undefined") {
+        setSelfInView(true);
+        return;
+      }
+
+      setSelfInView(false);
+      const observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setSelfInView(true);
+          observer.disconnect();
+        }
+      });
+      observer.observe(form);
+      return () => observer.disconnect();
+    },
+  );
 
   createEffect(submitScope, () => {
     setSubmitError("");
@@ -115,9 +163,9 @@ export function CommentInput(
   });
 
   createEffect(
-    () => props.replyTarget?.id,
-    (id) => {
-      if (id != null && !editor.disabled) {
+    () => ({ id: props.replyTarget?.id, shouldFocus: props.autoFocusReply ?? true }),
+    ({ id, shouldFocus }) => {
+      if (id != null && shouldFocus) {
         editor.focus({ preventScroll: true });
       }
     },
@@ -175,6 +223,7 @@ export function CommentInput(
       );
       controller.signal.throwIfAborted();
       editor.value = "";
+      clearCommentDraft(props.postId);
       props.onPosted(replyTarget?.rootId ?? null);
     } catch (cause) {
       if (!controller.signal.aborted && !captcha.syncError(cause)) {
@@ -189,7 +238,7 @@ export function CommentInput(
   }
 
   return (
-    <form class="comment-input" onSubmit={post}>
+    <form ref={(element) => (form = element)} class="comment-input" onSubmit={post}>
       <Show when={props.replyTarget}>
         {(target) => (
           <div class="comment-input__reply-bar">
@@ -250,11 +299,12 @@ export function CommentInput(
           required
           maxlength={10000}
           readonly={submitting()}
-          disabled={!loading() && !session()}
           aria-label="评论内容"
           placeholder={placeholder()}
           class="comment-input__editor"
           name="content"
+          onFocus={() => setFocused(true)}
+          onInput={(event) => saveDraftContent(props.postId, event.currentTarget.value)}
           onKeyDown={handleEditorKeyDown}
         />
 
@@ -266,7 +316,7 @@ export function CommentInput(
                 avatar={props.defaultAvatarUrl}
                 guestName={loading() ? "正在确认登录状态…" : "未登录"}
                 variant="horizontal"
-                href={loading() ? undefined : buildLoginUrl(window.location)}
+                href={loading() ? undefined : buildLoginUrl(window.location, { hash: "comments" })}
                 ariaLabel={loading() ? undefined : "未登录，前往登录"}
                 loading={loading()}
               />

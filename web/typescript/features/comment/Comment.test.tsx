@@ -1,7 +1,12 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { Comment } from "./Comment.island";
+import { readCommentDraft, writeCommentDraft } from "./composer/draft";
+
+afterEach(() => {
+  window.sessionStorage.clear();
+});
 
 vi.mock("./composer/CommentInput", () => ({
   CommentInput: (props: {
@@ -225,6 +230,74 @@ test("excludes deleted tombstone root from visible comment count", async () => {
     );
     expect(screen.getByText("该评论已删除")).toBeInTheDocument();
     expect(screen.getByText("Reply")).toBeInTheDocument();
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+test("renders #comments anchor, restores valid reply target, and clears stale target while keeping draft", async () => {
+  writeCommentDraft(7, {
+    content: "草稿正文",
+    replyTarget: { id: 2, rootId: 1, floorLabel: "#9.9", guestName: "OldName" },
+  });
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({
+      comments: [
+        {
+          id: 1,
+          content: "<p>Root</p>",
+          post_id: 7,
+          root_id: null,
+          reply_to_id: null,
+          reply_to_name: null,
+          author_key: "a",
+          guest_name: "Alice",
+          is_anonymous: false,
+          created_at: "2026-12-24T12:00:00Z",
+          updated_at: "2026-12-24T12:00:00Z",
+          avatar: "",
+        },
+        {
+          id: 2,
+          content: "<p>Reply</p>",
+          post_id: 7,
+          root_id: 1,
+          reply_to_id: 1,
+          reply_to_name: "Alice",
+          author_key: "b",
+          guest_name: "Bob",
+          is_anonymous: false,
+          created_at: "2026-12-24T12:01:00Z",
+          updated_at: "2026-12-24T12:01:00Z",
+          avatar: "",
+        },
+      ],
+    }),
+  );
+
+  try {
+    const { container, unmount } = render(() => <Comment id={7} />);
+    expect(container.querySelector("#comments")).not.toBeNull();
+    expect(await screen.findByTestId("reply-bar")).toHaveTextContent("回复 OldName (#9.9)");
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("reply-bar")).toHaveTextContent("回复 Bob (#1.1)"),
+    );
+    expect(readCommentDraft(7)).toEqual({
+      content: "草稿正文",
+      replyTarget: { id: 2, rootId: 1, floorLabel: "#1.1", guestName: "Bob" },
+    });
+    unmount();
+
+    writeCommentDraft(8, {
+      content: "保留正文",
+      replyTarget: { id: 999, rootId: 999, floorLabel: "#3", guestName: "Gone" },
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({ comments: [] }));
+
+    render(() => <Comment id={8} />);
+    await screen.findByText("0");
+    await vi.waitFor(() => expect(screen.queryByTestId("reply-bar")).not.toBeInTheDocument());
+    expect(readCommentDraft(8)).toEqual({ content: "保留正文", replyTarget: null });
   } finally {
     fetchMock.mockRestore();
   }

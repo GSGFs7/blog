@@ -10,6 +10,7 @@ import { CommentInput } from "./CommentInput";
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   oauthSession.reset();
   vi.restoreAllMocks();
   document.cookie = "csrftoken=; Max-Age=0; path=/";

@@ -42,6 +42,7 @@ export function useCommentCaptcha(options: UseCommentCaptchaOptions) {
   let verifyController: AbortController | undefined;
   let expiration: ReturnType<typeof setTimeout> | undefined;
   let currentScope: CaptchaScope | null = null;
+  let hasLoadedConfig = false;
 
   const loading = () => configStatus() === "loading" || configStatus() === "retrying";
   const configFailed = () => configStatus() === "failed" || configStatus() === "retrying";
@@ -109,6 +110,7 @@ export function useCommentCaptcha(options: UseCommentCaptchaOptions) {
         return undefined;
       }
       setConfig(next);
+      hasLoadedConfig = true;
       setConfigStatus("ready");
 
       if (expectAuth && !next.authenticated) {
@@ -123,6 +125,7 @@ export function useCommentCaptcha(options: UseCommentCaptchaOptions) {
     } catch (cause) {
       if (!isAbortError(cause, controller.signal)) {
         setConfig(undefined);
+        hasLoadedConfig = false;
         setConfigStatus("failed");
         setErrorCause(toCommentApiError(cause));
       }
@@ -134,18 +137,37 @@ export function useCommentCaptcha(options: UseCommentCaptchaOptions) {
     }
   }
 
-  createEffect(scope, (next) => {
+  createEffect(scope, (next, prev) => {
     currentScope = next;
     abortConfigLoad();
     cancelVerification();
-    setConfig(undefined);
-    setErrorCause(null);
 
     if (next === null) {
+      setConfig(undefined);
+      hasLoadedConfig = false;
+      setErrorCause(null);
       setConfigStatus("idle");
       return;
     }
 
+    if (
+      prev !== undefined &&
+      prev !== null &&
+      next.postId === prev.postId &&
+      prev.identityId !== null &&
+      next.identityId === null &&
+      hasLoadedConfig
+    ) {
+      setConfig((current) => (current ? { ...current, authenticated: false } : current));
+      return () => {
+        abortConfigLoad();
+        cancelVerification();
+      };
+    }
+
+    setConfig(undefined);
+    hasLoadedConfig = false;
+    setErrorCause(null);
     void loadConfig({ expectedAuthenticated: next.identityId !== null, reset: true });
 
     return () => {

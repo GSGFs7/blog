@@ -382,3 +382,31 @@ test("reloads captcha config when captcha_required is reported during submission
   await vi.waitFor(() => expect(captcha.mode()).toBe("pow"));
   expect(captcha.error()).toBe("Verify first");
 });
+
+test("clears proof and marks unauthenticated on logout without refetching config or clearing error", async () => {
+  getConfigMock.mockResolvedValueOnce(makeConfig({ mode: "pow", authenticated: true }));
+  verifyMock.mockResolvedValueOnce({
+    token: "tok-logout",
+    nonce: 42,
+    expiresAt: performance.now() + 60_000,
+  });
+
+  const { captcha, setIdentityId } = mountCaptcha({ postId: 7, identityId: 1 });
+  await vi.waitFor(() => expect(captcha.mode()).toBe("pow"));
+
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = true;
+  captcha.toggle(checkbox, false);
+  await vi.waitFor(() => expect(captcha.verified()).toBe(true));
+
+  captcha.syncError(new CommentApiError("not_authenticated", "Sign in again", { status: 401 }));
+  setIdentityId(null);
+  flush();
+
+  expect(captcha.verified()).toBe(false);
+  expect(captcha.authenticated()).toBe(false);
+  expect(captcha.allowComments()).toBe(true);
+  expect(captcha.errorCode()).toBe("not_authenticated");
+  expect(getConfigMock).toHaveBeenCalledTimes(1);
+});

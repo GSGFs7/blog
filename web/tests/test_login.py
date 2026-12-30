@@ -82,6 +82,18 @@ class UnifiedLoginTests(TestCase):
         )
         self.assertContains(response, f"{oauth_path}?return_to=/blog")
 
+    def test_login_page_preserves_comments_anchor_in_oauth_return_to(self):
+        response = self.client.get(
+            reverse("login"), {"return_to": "/blog/post-1#comments"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        oauth_path = reverse(
+            "api:oauth_login",
+            kwargs={"provider_key": self.provider.provider_key},
+        )
+        self.assertContains(response, f"{oauth_path}?return_to=/blog/post-1%23comments")
+
     def test_non_staff_password_login_is_rejected(self):
         visitor = get_user_model().objects.create_user(
             username="visitor",

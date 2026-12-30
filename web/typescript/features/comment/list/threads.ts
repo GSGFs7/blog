@@ -1,4 +1,4 @@
-import type { CommentListItem } from "../types";
+import type { CommentListItem, CommentReplyTarget } from "../types";
 
 export interface CommentEntry {
   comment: CommentListItem;
@@ -139,4 +139,32 @@ export function buildThreads(items: readonly CommentListItem[]): CommentThread[]
     }
   }
   return threads;
+}
+
+function toReplyTarget(entry: CommentEntry): CommentReplyTarget {
+  return {
+    id: entry.comment.id,
+    rootId: entry.rootId,
+    floorLabel: entry.floorLabel,
+    guestName: entry.comment.is_deleted ? "已删除评论" : entry.comment.guest_name,
+  };
+}
+
+export function findReplyTargetInThreads(
+  threads: readonly CommentThread[],
+  id: number,
+): CommentReplyTarget | null {
+  for (const thread of threads) {
+    for (const entry of thread.group.entries) {
+      if (entry.comment.id === id) {
+        return toReplyTarget(entry);
+      }
+    }
+    for (const reply of thread.replies) {
+      if (reply.comment.id === id) {
+        return toReplyTarget(reply);
+      }
+    }
+  }
+  return null;
 }
